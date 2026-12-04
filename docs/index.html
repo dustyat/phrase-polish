@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phrase Polish — 职场英语地道润色 (for Google Translate)</title>
+  <style>
+    :root {
+      --bg-light: #ffffff;
+      --bg-dark: #18191b;
+      --surface-light: #f6f8fc;
+      --surface-dark: #232529;
+      --border-light: #dadce0;
+      --border-dark: #3c4043;
+      --text-light: #1f1f1f;
+      --text-dark: #e8eaed;
+      --muted-light: #5f6368;
+      --muted-dark: #9aa0a6;
+      --brand-light: #1a73e8;
+      --brand-dark: #8ab4f8;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --brand: var(--brand-light);
+
+      color-scheme: light dark;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --brand: var(--brand-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --brand: light-dark(var(--brand-light), var(--brand-dark));
+      }
+    }
+
+    body {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 48px 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      line-height: 1.7;
+    }
+
+    .hero {
+      padding: 28px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+    }
+
+    p {
+      margin: 8px 0;
+    }
+
+    .links {
+      display: flex;
+      gap: 16px;
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+
+    a {
+      color: var(--brand);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <section class="hero">
+    <h1>✦ Phrase Polish</h1>
+    <p>在 Google Translate 核对英文翻译的同时，自动诊断中式英语并给出多场景地道职场改写建议，内置「原句 vs 地道表达」错题收藏本。</p>
+    <div class="links">
+      <a href="https://github.com/dustyat/phrase-polish">GitHub 源码仓库 ↗</a>
+      <a href="./privacy.html">Privacy Policy (隐私政策) ↗</a>
+    </div>
+  </section>
+</body>
+</html>

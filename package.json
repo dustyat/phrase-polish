@@ -1,0 +1,14 @@
+{
+  "name": "phrase-polish",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Workplace English polisher and phrasebook extension for Google Translate",
+  "scripts": {
+    "test": "node tests/verify-extension.mjs",
+    "package": "node scripts/package-extension.mjs",
+    "cws:setup": "node scripts/cws-setup-secrets.mjs",
+    "cws:publish": "node scripts/cws-publish.mjs",
+    "release": "node scripts/release.mjs"
+  }
+}

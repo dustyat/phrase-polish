@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Phrase Polish — 职场英语润色 (for Google Translate)",
+  "version": "1.0.0",
+  "description": "在翻译英文时自动诊断中式英语并给出多场景地道职场改写，支持回译核对与错题收藏复盘。",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://translate.google.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://translate.google.com/*"
+      ],
+      "js": [
+        "content/translate-card.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Phrase Polish — 设置与地道表达错题本",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

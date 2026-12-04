@@ -1,0 +1,19 @@
+# Build & package outputs
+dist/
+*.zip
+*.crx
+*.pem
+
+# Dependencies & caches
+node_modules/
+__pycache__/
+*.py[cod]
+.mwgrc
+
+# Secrets & local env
+.env
+.env.*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db

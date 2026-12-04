@@ -1,0 +1,628 @@
+/**
+ * Phrase Polish — Background Service Worker (Manifest V3)
+ *
+ * Dual-Engine Architecture:
+ * 1. Primary (Cloud): Gemini Interactions API (`v1/interactions`) using `gemini-4-hydrogen`
+ *    (or `gemini-3.5-flash-lite` / `gemini-4-argon`).
+ * 2. Fallback / Local: Chrome Built-in AI Prompt API (`globalThis.LanguageModel` / Gemini Nano).
+ *
+ * All state is persisted in `chrome.storage.local` (settings + phrasebook) and
+ * `chrome.storage.session` (ephemeral sentence result cache across SW restarts).
+ */
+
+const DEFAULT_SETTINGS = {
+  engineMode: 'auto', // 'auto' | 'cloud' | 'local'
+  apiKey: '',
+  cloudModel: 'gemini-4-hydrogen',
+  roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
+  autoTrigger: true
+};
+
+const CACHE_KEY = 'polishResultCache';
+const MAX_CACHE_ENTRIES = 25;
+
+const POLISH_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    is_already_natural: {
+      type: 'boolean',
+      description: '原句在职场沟通中是否已经自然、语法正确且地道。'
+    },
+    overall_comment: {
+      type: 'string',
+      description: '1-2句中文总评：说明对方能否听懂，以及原句最核心的语感或语法问题（若已很地道则给予肯定）。'
+    },
+    issues: {
+      type: 'array',
+      description: '原句中不地道、中式英语(Chinglish)、语法错误或易引发跨文化误解的片段列表（若原句完全地道可为空数组）。',
+      items: {
+        type: 'object',
+        properties: {
+          fragment: {
+            type: 'string',
+            description: '原句中的问题英文片段'
+          },
+          problem: {
+            type: 'string',
+            description: '用简明中文解释为什么不自然或有什么语法/用词问题'
+          },
+          fix_point: {
+            type: 'string',
+            description: '一句话总结修改要点（便于学习记忆）'
+          }
+        },
+        required: ['fragment', 'problem', 'fix_point']
+      }
+    },
+    suggestions: {
+      type: 'array',
+      description: '按职场不同沟通场景给出的 3 个地道英文改写方案。',
+      items: {
+        type: 'object',
+        properties: {
+          scenario: {
+            type: 'string',
+            description: '场景标签，例如：简明日常沟通 (Teams / Slack)、地道专业表达、正式邮件沟通 (Email)'
+          },
+          english: {
+            type: 'string',
+            description: '润色后的地道英文完整句子'
+          },
+          chinese_nuance: {
+            type: 'string',
+            description: '简短中文说明：这句的中文准确含义核对，以及为什么这样表达更地道'
+          },
+          recommended: {
+            type: 'boolean',
+            description: '是否为最推荐的首选表达（仅将最推荐的一项设为 true）'
+          }
+        },
+        required: ['scenario', 'english', 'chinese_nuance', 'recommended']
+      }
+    },
+    pro_tip: {
+      type: 'string',
+      description: '一条高价值的职场英语地道表达小贴士或句式规律总结（中文，用于沉淀到用户的错题收藏本）。'
+    }
+  },
+  required: ['is_already_natural', 'overall_comment', 'issues', 'suggestions', 'pro_tip']
+};
+
+// Synchronously register top-level listeners (MV3 requirement)
+chrome.runtime.onInstalled.addListener(handleInstalled);
+chrome.runtime.onMessage.addListener(handleMessage);
+
+async function handleInstalled(details) {
+  if (details.reason === 'install') {
+    const existing = await chrome.storage.local.get(['settings', 'phrasebook']);
+    if (!existing.settings) {
+      await chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
+    }
+    if (!Array.isArray(existing.phrasebook)) {
+      await chrome.storage.local.set({ phrasebook: [] });
+    }
+  }
+}
+
+function handleMessage(message, _sender, sendResponse) {
+  (async () => {
+    try {
+      switch (message?.type) {
+        case 'POLISH_TEXT': {
+          const result = await handlePolishRequest(message.payload);
+          sendResponse({ ok: true, data: result });
+          break;
+        }
+        case 'GET_SETTINGS': {
+          const settings = await getSettings();
+          const localStatus = await checkLocalModelStatus();
+          sendResponse({ ok: true, data: { settings, localStatus } });
+          break;
+        }
+        case 'SAVE_SETTINGS': {
+          const current = await getSettings();
+          const next = { ...current, ...(message.payload || {}) };
+          await chrome.storage.local.set({ settings: next });
+          // Clear session cache when model/context settings change
+          await chrome.storage.session.remove(CACHE_KEY);
+          sendResponse({ ok: true, data: next });
+          break;
+        }
+        case 'SAVE_PHRASEBOOK_ITEM': {
+          const saved = await savePhrasebookItem(message.payload);
+          sendResponse({ ok: true, data: saved });
+          break;
+        }
+        case 'GET_PHRASEBOOK': {
+          const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
+          sendResponse({ ok: true, data: phrasebook });
+          break;
+        }
+        case 'DELETE_PHRASEBOOK_ITEM': {
+          const updated = await deletePhrasebookItem(message.payload?.id);
+          sendResponse({ ok: true, data: updated });
+          break;
+        }
+        case 'UPDATE_PHRASEBOOK_REVIEW': {
+          const updated = await markPhrasebookReviewed(message.payload?.id);
+          sendResponse({ ok: true, data: updated });
+          break;
+        }
+        case 'CHECK_LOCAL_AI': {
+          const status = await checkLocalModelStatus();
+          sendResponse({ ok: true, data: status });
+          break;
+        }
+        default:
+          sendResponse({ ok: false, error: `Unknown message type: ${String(message?.type)}` });
+      }
+    } catch (err) {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        code: err?.code || 'UNKNOWN_ERROR'
+      });
+    }
+  })();
+  return true; // Keep message channel open for async response
+}
+
+async function getSettings() {
+  const { settings } = await chrome.storage.local.get('settings');
+  return { ...DEFAULT_SETTINGS, ...(settings || {}) };
+}
+
+function buildSystemInstruction(roleContext) {
+  const contextLine = roleContext?.trim()
+    ? `用户的沟通背景：${roleContext.trim()}。`
+    : '用户的沟通背景：日常跨国团队职场英语沟通。';
+
+  return [
+    '你是一位精通欧美职场与工程技术沟通的资深英语表达教练。',
+    contextLine,
+    '用户正在准备用英文给同事发消息或邮件，并把草稿粘贴到了翻译工具中核对意思。',
+    '你的任务：',
+    '1. 精准诊断原句中的中式英语（Chinglish）、语法缺失（如漏掉系动词/被动语态分词错误/冠词主语缺失）以及容易引起欧美同事困惑的行业缩写（例如亚洲工厂常用 NG，欧美工程师更通用 fails / defective）。',
+    '2. 保留用户原本想表达的核心业务含义与专有名词代号（如项目名、测试项 MAT2 等不要擅自篡改），给出 3 个不同场景的地道改写：',
+    '   - 场景 1：简明日常沟通 (Teams / Slack) —— 自然流畅、不生硬',
+    '   - 场景 2：地道专业表达 —— 最符合欧美母语工程师/职场人士习惯的句式',
+    '   - 场景 3：正式邮件沟通 (Email) —— 礼貌得体、结构完整',
+    '3. 每个改写方案附上简短中文回译与语感说明，帮助用户确认“意思完全对得上”且“知道好在哪里”。',
+    '4. 给出一句简短易记的规律总结（pro_tip），方便用户收入错题本长期掌握。'
+  ].join('\n');
+}
+
+function buildCacheKey(text, settings) {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  return `${settings.engineMode}|${settings.cloudModel}|${settings.roleContext}|${normalized}`;
+}
+
+async function readSessionCache(key) {
+  const { [CACHE_KEY]: cache = [] } = await chrome.storage.session.get(CACHE_KEY);
+  const hit = cache.find((entry) => entry.key === key);
+  return hit ? hit.value : null;
+}
+
+async function writeSessionCache(key, value) {
+  const { [CACHE_KEY]: cache = [] } = await chrome.storage.session.get(CACHE_KEY);
+  const filtered = cache.filter((entry) => entry.key !== key);
+  filtered.unshift({ key, value, ts: Date.now() });
+  if (filtered.length > MAX_CACHE_ENTRIES) {
+    filtered.length = MAX_CACHE_ENTRIES;
+  }
+  await chrome.storage.session.set({ [CACHE_KEY]: filtered });
+}
+
+async function handlePolishRequest(payload) {
+  const rawText = String(payload?.text || '').trim();
+  const forceRefresh = Boolean(payload?.forceRefresh);
+
+  if (!rawText) {
+    const err = new Error('请输入需要润色的英文句子。');
+    err.code = 'EMPTY_INPUT';
+    throw err;
+  }
+
+  if (rawText.length > 2000) {
+    const err = new Error('单次润色文本建议不超过 2000 字符，请分段粘贴。');
+    err.code = 'INPUT_TOO_LONG';
+    throw err;
+  }
+
+  const settings = await getSettings();
+  const cacheKey = buildCacheKey(rawText, settings);
+
+  if (!forceRefresh) {
+    const cached = await readSessionCache(cacheKey);
+    if (cached) {
+      return { ...cached, fromCache: true };
+    }
+  }
+
+  const hasApiKey = Boolean(settings.apiKey && settings.apiKey.trim());
+  const mode = settings.engineMode || 'auto';
+
+  let result = null;
+
+  if (mode === 'cloud') {
+    if (!hasApiKey) {
+      const err = new Error('当前设置为「仅云端 Gemini API」，请点击浏览器右上角插件图标填入免费的 Google AI Studio API Key。');
+      err.code = 'MISSING_API_KEY';
+      throw err;
+    }
+    result = await polishWithCloudGemini(rawText, settings);
+  } else if (mode === 'local') {
+    result = await polishWithLocalNano(rawText, settings);
+  } else {
+    // Dual-Engine ('auto'): Prefer Gemini Cloud API if key is configured; fallback to Chrome Local Gemini Nano
+    if (hasApiKey) {
+      try {
+        result = await polishWithCloudGemini(rawText, settings);
+      } catch (cloudErr) {
+        const localStatus = await checkLocalModelStatus();
+        if (localStatus.available) {
+          const fallbackResult = await polishWithLocalNano(rawText, settings);
+          result = {
+            ...fallbackResult,
+            fallbackNotice: `云端请求异常（${cloudErr.message}），已自动切换至 Chrome 本地模型兜底。`
+          };
+        } else {
+          throw cloudErr;
+        }
+      }
+    } else {
+      const localStatus = await checkLocalModelStatus();
+      if (localStatus.available) {
+        result = await polishWithLocalNano(rawText, settings);
+        result.upgradeHint = '当前由 Chrome 本地小模型生成；在插件设置中填入免费 AI Studio Key 可开启 Hydrogen 深度职场润色。';
+      } else {
+        const err = new Error(
+          '尚未配置 AI 引擎：请在插件弹窗中填入免费的 Google AI Studio API Key（推荐，与 Chrome 侧边栏 Hydrogen 同款模型），或在 Chrome 中开启本地 Gemini Nano 模型。'
+        );
+        err.code = 'NO_ENGINE_AVAILABLE';
+        throw err;
+      }
+    }
+  }
+
+  await writeSessionCache(cacheKey, result);
+  return result;
+}
+
+/**
+ * Primary Engine: Gemini Interactions REST API (`POST /v1/interactions`)
+ */
+async function polishWithCloudGemini(text, settings) {
+  const model = settings.cloudModel || 'gemini-4-hydrogen';
+  const apiKey = settings.apiKey.trim();
+  const systemInstruction = buildSystemInstruction(settings.roleContext);
+
+  const requestBody = {
+    model,
+    system_instruction: systemInstruction,
+    input: `请诊断并润色以下准备发给同事的英文草稿：\n\n"${text}"`,
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: POLISH_JSON_SCHEMA
+    }
+  };
+
+  let response;
+  try {
+    response = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(25000)
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new Error('Gemini API 请求超时（25s），请检查网络连接后重试。', { cause: err });
+    }
+    throw new Error(`无法连接 Gemini API，请检查网络环境：${err.message}`, { cause: err });
+  }
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const errJson = await response.json();
+      detail = errJson?.error?.message || JSON.stringify(errJson);
+    } catch {
+      detail = response.statusText;
+    }
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      const keyErr = new Error(`API Key 无效或无权限 (${response.status})：${detail}`);
+      keyErr.code = 'INVALID_API_KEY';
+      throw keyErr;
+    }
+    if (response.status === 429) {
+      const quotaErr = new Error(`请求频率达到免费额度上限 (429)，请稍候几秒再试：${detail}`);
+      quotaErr.code = 'RATE_LIMITED';
+      throw quotaErr;
+    }
+    throw new Error(`Gemini API 返回错误 (${response.status})：${detail}`);
+  }
+
+  const interaction = await response.json();
+  const outputText = extractInteractionText(interaction);
+
+  if (!outputText) {
+    throw new Error('Gemini API 未返回有效文本内容。');
+  }
+
+  const parsed = parsePolishJson(outputText, text);
+  return {
+    ...parsed,
+    engine: 'cloud',
+    engineLabel: formatModelLabel(model),
+    originalText: text
+  };
+}
+
+/**
+ * Extracts text from a Gemini `v1/interactions` response object.
+ */
+function extractInteractionText(interaction) {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+
+  if (Array.isArray(interaction?.steps)) {
+    const modelSteps = interaction.steps.filter((step) => step?.type === 'model_output');
+    const lastStep = modelSteps.at(-1);
+    if (lastStep && Array.isArray(lastStep.content)) {
+      const combined = lastStep.content
+        .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('')
+        .trim();
+      if (combined) return combined;
+    }
+  }
+
+  return '';
+}
+
+function formatModelLabel(model) {
+  const labels = {
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+    'gemini-4-argon': 'Gemini 4 Argon'
+  };
+  return labels[model] || model;
+}
+
+/**
+ * Fallback / Local Engine: Chrome Built-in Prompt API (`globalThis.LanguageModel`)
+ */
+async function checkLocalModelStatus() {
+  if (typeof globalThis.LanguageModel === 'undefined') {
+    return {
+      available: false,
+      state: 'unsupported',
+      reason: '当前浏览器环境未暴露 LanguageModel (Prompt API)，需 Chrome 138+ 并在设置/Flags 中启用内置 AI。'
+    };
+  }
+
+  try {
+    const availability = await globalThis.LanguageModel.availability({
+      expectedInputs: [{ type: 'text', languages: ['en'] }],
+      expectedOutputs: [{ type: 'text', languages: ['en'] }]
+    });
+
+    if (availability === 'unavailable') {
+      return {
+        available: false,
+        state: 'unavailable',
+        reason: '当前设备暂不支持或未启用 Chrome 本地 Gemini Nano 模型。'
+      };
+    }
+
+    return {
+      available: true,
+      state: availability, // 'available' | 'downloadable' | 'downloading'
+      reason: availability === 'available' ? 'Chrome 本地 Gemini Nano 已就绪' : `本地模型状态：${availability}`
+    };
+  } catch (err) {
+    return {
+      available: false,
+      state: 'error',
+      reason: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+async function polishWithLocalNano(text, settings) {
+  const status = await checkLocalModelStatus();
+  if (!status.available) {
+    const err = new Error(`Chrome 本地模型不可用：${status.reason}`);
+    err.code = 'LOCAL_AI_UNAVAILABLE';
+    throw err;
+  }
+
+  const systemPrompt = [
+    buildSystemInstruction(settings.roleContext),
+    '请务必只输出合法的 JSON 对象，包含字段：is_already_natural (boolean), overall_comment (string), issues (array of {fragment, problem, fix_point}), suggestions (array of 3 {scenario, english, chinese_nuance, recommended}), pro_tip (string)。不要包含 Markdown 代码块包裹。'
+  ].join('\n');
+
+  let session = null;
+  try {
+    session = await globalThis.LanguageModel.create({
+      initialPrompts: [{ role: 'system', content: systemPrompt }]
+    });
+
+    let rawOutput = '';
+    try {
+      rawOutput = await session.prompt(
+        `请诊断并润色这句职场英文草稿（返回纯 JSON）：\n"${text}"`,
+        { responseConstraint: POLISH_JSON_SCHEMA }
+      );
+    } catch {
+      // Fallback if responseConstraint is unsupported in a specific Chromium build
+      rawOutput = await session.prompt(
+        `请诊断并润色这句职场英文草稿（仅输出 JSON）：\n"${text}"`
+      );
+    }
+
+    const parsed = parsePolishJson(rawOutput, text);
+    return {
+      ...parsed,
+      engine: 'local',
+      engineLabel: 'Chrome Gemini Nano (本地)',
+      originalText: text
+    };
+  } finally {
+    if (session && typeof session.destroy === 'function') {
+      session.destroy();
+    }
+  }
+}
+
+/**
+ * Resilient JSON parser for both strict schema responses and local Nano output.
+ */
+function parsePolishJson(rawText, originalText) {
+  const cleaned = String(rawText || '').trim();
+  let parsed = null;
+
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return {
+      is_already_natural: false,
+      overall_comment: cleaned || '已完成表达分析，请参考以下改写建议。',
+      issues: [],
+      suggestions: [
+        {
+          scenario: '推荐改写',
+          english: originalText,
+          chinese_nuance: '本地模型返回了非结构化文本，请查看上方说明或切换至 Gemini Cloud 模型获取分场景改写。',
+          recommended: true
+        }
+      ],
+      pro_tip: '建议配置免费 AI Studio Key 使用 Gemini 4 Hydrogen 获得稳定的结构化分场景润色。'
+    };
+  }
+
+  const suggestions = Array.isArray(parsed.suggestions) && parsed.suggestions.length > 0
+    ? parsed.suggestions.map((item, idx) => ({
+        scenario: String(item?.scenario || `方案 ${idx + 1}`),
+        english: String(item?.english || originalText),
+        chinese_nuance: String(item?.chinese_nuance || ''),
+        recommended: Boolean(item?.recommended ?? idx === 0)
+      }))
+    : [
+        {
+          scenario: '地道表达推荐',
+          english: originalText,
+          chinese_nuance: '原句表达清晰自然。',
+          recommended: true
+        }
+      ];
+
+  if (!suggestions.some((s) => s.recommended) && suggestions.length > 0) {
+    suggestions[0].recommended = true;
+  }
+
+  const issues = Array.isArray(parsed.issues)
+    ? parsed.issues
+        .filter((i) => i && (i.fragment || i.problem))
+        .map((i) => ({
+          fragment: String(i.fragment || ''),
+          problem: String(i.problem || ''),
+          fix_point: String(i.fix_point || '')
+        }))
+    : [];
+
+  return {
+    is_already_natural: Boolean(parsed.is_already_natural),
+    overall_comment: String(parsed.overall_comment || ''),
+    issues,
+    suggestions,
+    pro_tip: String(parsed.pro_tip || '')
+  };
+}
+
+/**
+ * Phrasebook ("原句 vs 地道表达" 错题收藏本) CRUD in chrome.storage.local
+ */
+async function savePhrasebookItem(item) {
+  const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
+
+  const originalText = String(item?.originalText || '').trim();
+  const polishedText = String(item?.polishedText || '').trim();
+  if (!originalText || !polishedText) {
+    throw new Error('收藏内容不完整。');
+  }
+
+  const existingIdx = phrasebook.findIndex(
+    (entry) =>
+      entry.originalText.toLowerCase() === originalText.toLowerCase() &&
+      entry.polishedText.toLowerCase() === polishedText.toLowerCase()
+  );
+
+  const entry = {
+    id: existingIdx >= 0 ? phrasebook[existingIdx].id : `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    originalText,
+    polishedText,
+    scenario: String(item?.scenario || '地道专业表达'),
+    chineseNuance: String(item?.chineseNuance || ''),
+    issuesSummary: Array.isArray(item?.issues)
+      ? item.issues.map((i) => `${i.fragment ? `[${i.fragment}] ` : ''}${i.fix_point || i.problem}`).filter(Boolean)
+      : [],
+    proTip: String(item?.proTip || ''),
+    engineLabel: String(item?.engineLabel || ''),
+    createdAt: existingIdx >= 0 ? phrasebook[existingIdx].createdAt : new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    reviewCount: existingIdx >= 0 ? (phrasebook[existingIdx].reviewCount || 0) : 0
+  };
+
+  let nextList;
+  if (existingIdx >= 0) {
+    nextList = phrasebook.with(existingIdx, entry);
+  } else {
+    nextList = [entry, ...phrasebook];
+  }
+
+  await chrome.storage.local.set({ phrasebook: nextList });
+  return { entry, total: nextList.length, alreadyExisted: existingIdx >= 0 };
+}
+
+async function deletePhrasebookItem(id) {
+  const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
+  const nextList = phrasebook.filter((entry) => entry.id !== id);
+  await chrome.storage.local.set({ phrasebook: nextList });
+  return nextList;
+}
+
+async function markPhrasebookReviewed(id) {
+  const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
+  const idx = phrasebook.findIndex((entry) => entry.id === id);
+  if (idx === -1) return phrasebook;
+
+  const target = phrasebook[idx];
+  const updated = phrasebook.with(idx, {
+    ...target,
+    reviewCount: (target.reviewCount || 0) + 1,
+    lastReviewedAt: new Date().toISOString()
+  });
+  await chrome.storage.local.set({ phrasebook: updated });
+  return updated;
+}
