@@ -50,7 +50,7 @@ function main() {
   console.log('4/4 Committing, tagging, and pushing to GitHub (triggers CWS auto-publish)...');
   runGit(['add', '-A']);
   runGit(['commit', '-m', `release: v${nextVersion}`]);
-  runGit(['tag', `v${nextVersion}`]);
+  runGit(['tag', '-a', `v${nextVersion}`, '-m', `Release v${nextVersion}`]);
   runGit(['push', 'origin', 'main', '--follow-tags']);
 
   console.log(`\n✓ Released v${nextVersion} and pushed to GitHub! GitHub Actions is now publishing to Chrome Web Store.`);
