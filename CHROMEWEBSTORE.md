@@ -132,7 +132,8 @@ https://github.com/dustyat/phrase-polish
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.0.2 | 2026-12-05 | Switch default behavior to click-to-polish button (`✦ 润色地道表达` / `Alt+P`) so single-word lookups stay distraction-free; align typography (14px/15px/18px) and card styling with Google Translate; add inline Phrasebook drawer with JSON backup/restore. | Submitted |
+| 1.0.3 | 2026-12-05 | Add bidirectional Private GitHub Gist cloud sync for multi-device phrasebooks, word-level inline diff highlighting, and Ebbinghaus spaced repetition review reminders (1d/3d/7d/14d/30d/60d). | Submitted |
+| 1.0.2 | 2026-12-05 | Switch default behavior to click-to-polish button (`✦ 润色地道表达` / `Alt+P`) so single-word lookups stay distraction-free; align typography (14px/15px/18px) and card styling with Google Translate; add inline Phrasebook drawer with JSON backup/restore. | Superseded |
 | 1.0.1 | 2026-12-05 | Fix fresh-install message channel timeout when Chrome local model is not yet downloaded; add an always-accessible inline API Key & model settings drawer directly inside the Google Translate card. | Superseded |
 | 1.0.0 | 2026-12-04 | Initial release with Google Translate inline polishing card, dual-engine support (Gemini Cloud + Chrome local model), back-translation check, and local phrasebook with Markdown export. | Published |
 

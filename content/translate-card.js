@@ -44,15 +44,25 @@
   let activeDrawer = 'none'; // 'none' | 'settings' | 'phrasebook'
   let phrasebookCache = [];
   let pbQuizMode = false;
+  let pbFilterDueOnly = false;
   let pbSearchQuery = '';
+  let showDiffHighlight = true;
+  let diffToggleBtnEl = null;
   let lastResultData = null;
+
+  const EBBINGHAUS_DAYS = [1, 3, 7, 14, 30, 60];
 
   let cachedSettings = {
     engineMode: 'auto',
     apiKey: '',
     cloudModel: 'gemini-4-hydrogen',
     roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
-    triggerMode: 'manual'
+    triggerMode: 'manual',
+    gistToken: '',
+    gistId: '',
+    gistHtmlUrl: '',
+    lastSyncAt: '',
+    autoCloudSync: true
   };
 
   const NATIVE_GT_STYLES = `
@@ -85,6 +95,10 @@
       --gt-warn-bg-dark: #3b2f13;
       --gt-warn-fg-light: #b06000;
       --gt-warn-fg-dark: #fdd663;
+      --gt-del-bg-light: #fce8e6;
+      --gt-del-bg-dark: #3c2020;
+      --gt-del-fg-light: #c5221f;
+      --gt-del-fg-dark: #f28b82;
 
       --gt-bg: var(--gt-bg-light);
       --gt-subtle: var(--gt-subtle-light);
@@ -100,6 +114,8 @@
       --gt-ok-fg: var(--gt-ok-fg-light);
       --gt-warn-bg: var(--gt-warn-bg-light);
       --gt-warn-fg: var(--gt-warn-fg-light);
+      --gt-del-bg: var(--gt-del-bg-light);
+      --gt-del-fg: var(--gt-del-fg-light);
 
       color-scheme: light dark;
       display: block;
@@ -128,6 +144,8 @@
         --gt-ok-fg: var(--gt-ok-fg-dark);
         --gt-warn-bg: var(--gt-warn-bg-dark);
         --gt-warn-fg: var(--gt-warn-fg-dark);
+        --gt-del-bg: var(--gt-del-bg-dark);
+        --gt-del-fg: var(--gt-del-fg-dark);
       }
     }
 
@@ -147,6 +165,8 @@
         --gt-ok-fg: light-dark(var(--gt-ok-fg-light), var(--gt-ok-fg-dark));
         --gt-warn-bg: light-dark(var(--gt-warn-bg-light), var(--gt-warn-bg-dark));
         --gt-warn-fg: light-dark(var(--gt-warn-fg-light), var(--gt-warn-fg-dark));
+        --gt-del-bg: light-dark(var(--gt-del-bg-light), var(--gt-del-bg-dark));
+        --gt-del-fg: light-dark(var(--gt-del-fg-light), var(--gt-del-fg-dark));
       }
     }
 
@@ -166,6 +186,8 @@
       --gt-ok-fg: var(--gt-ok-fg-dark);
       --gt-warn-bg: var(--gt-warn-bg-dark);
       --gt-warn-fg: var(--gt-warn-fg-dark);
+      --gt-del-bg: var(--gt-del-bg-dark);
+      --gt-del-fg: var(--gt-del-fg-dark);
     }
 
     :host([data-page-theme="light"]) {
@@ -184,6 +206,8 @@
       --gt-ok-fg: var(--gt-ok-fg-light);
       --gt-warn-bg: var(--gt-warn-bg-light);
       --gt-warn-fg: var(--gt-warn-fg-light);
+      --gt-del-bg: var(--gt-del-bg-light);
+      --gt-del-fg: var(--gt-del-fg-light);
     }
 
     :host([data-needs-side-pad="true"]) {
@@ -601,6 +625,59 @@
       cursor: pointer;
       user-select: none;
     }
+
+    /* Word-level Inline Diff & Ebbinghaus Due Dot */
+    .gt-due-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ea8600;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .gt-diff-line {
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--gt-text-muted);
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--gt-subtle);
+      border: 1px dashed var(--gt-border);
+      word-break: break-word;
+    }
+
+    .gt-diff-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--gt-text-muted);
+      margin-right: 6px;
+    }
+
+    .gt-diff-del {
+      background: var(--gt-del-bg);
+      color: var(--gt-del-fg);
+      text-decoration: line-through;
+      padding: 1px 5px;
+      border-radius: 4px;
+      margin: 0 2px;
+    }
+
+    .gt-diff-ins {
+      background: var(--gt-ok-bg);
+      color: var(--gt-ok-fg);
+      text-decoration: none;
+      font-weight: 500;
+      padding: 1px 5px;
+      border-radius: 4px;
+      margin: 0 2px;
+    }
+
+    .gt-divider {
+      height: 1px;
+      background: var(--gt-border);
+      margin: 4px 0;
+    }
   `;
 
   function createEl(tag, className, text) {
@@ -703,6 +780,91 @@
     return '';
   }
 
+  function isItemDueForReview(item) {
+    if (!item?.nextReviewAt) return false;
+    const dueTs = Date.parse(item.nextReviewAt);
+    return Number.isFinite(dueTs) && dueTs <= Date.now();
+  }
+
+  function getDueItemsCount() {
+    return phrasebookCache.filter(isItemDueForReview).length;
+  }
+
+  /**
+   * Word-level LCS diff between original English draft and polished English suggestion.
+   */
+  function computeWordDiffOps(origStr, newStr) {
+    const a = String(origStr || '').trim().split(/\s+/).filter(Boolean);
+    const b = String(newStr || '').trim().split(/\s+/).filter(Boolean);
+    const m = a.length;
+    const n = b.length;
+    if (m === 0 || n === 0 || m * n > 6400) return [];
+
+    const norm = (w) => w.replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, '').toLowerCase();
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (a[i] === b[j] || (norm(a[i]) && norm(a[i]) === norm(b[j]))) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    const rawOps = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j] || (norm(a[i]) && norm(a[i]) === norm(b[j]))) {
+        rawOps.push({ type: 'same', text: b[j] });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rawOps.push({ type: 'del', text: a[i] });
+        i++;
+      } else {
+        rawOps.push({ type: 'ins', text: b[j] });
+        j++;
+      }
+    }
+    while (i < m) rawOps.push({ type: 'del', text: a[i++] });
+    while (j < n) rawOps.push({ type: 'ins', text: b[j++] });
+
+    // Merge adjacent identical operation types for cleaner visual chips
+    const merged = [];
+    for (const op of rawOps) {
+      const prev = merged.at(-1);
+      if (prev && prev.type === op.type) {
+        prev.text += ` ${op.text}`;
+      } else {
+        merged.push({ ...op });
+      }
+    }
+    return merged;
+  }
+
+  function renderWordDiffElement(origStr, newStr) {
+    const ops = computeWordDiffOps(origStr, newStr);
+    if (!ops.some((op) => op.type !== 'same')) return null;
+
+    const line = createEl('div', 'gt-diff-line');
+    line.appendChild(createEl('span', 'gt-diff-label', '改动对比：'));
+
+    ops.forEach((op, idx) => {
+      if (idx > 0) line.appendChild(document.createTextNode(' '));
+      if (op.type === 'del') {
+        line.appendChild(createEl('del', 'gt-diff-del', op.text));
+      } else if (op.type === 'ins') {
+        line.appendChild(createEl('ins', 'gt-diff-ins', op.text));
+      } else {
+        line.appendChild(document.createTextNode(op.text));
+      }
+    });
+    return line;
+  }
+
   function ensureMounted() {
     const textarea = findSourceTextarea();
     const anchor = findMountAnchor(textarea);
@@ -743,8 +905,9 @@
 
       leftBtns.append(polishTriggerBtn, restoreDraftBtn);
 
-      phrasebookToggleBtn = createEl('button', 'gt-btn neutral', `错题本 (${phrasebookCache.length})`);
+      phrasebookToggleBtn = createEl('button', 'gt-btn neutral');
       phrasebookToggleBtn.type = 'button';
+      updatePhrasebookCountButton();
       phrasebookToggleBtn.addEventListener('click', () => {
         toggleDrawer('phrasebook');
       });
@@ -779,6 +942,16 @@
       cardHeaderLeft.append(cardTitle, resultHeaderBadgeEl, resultEngineTagEl);
 
       const cardHeaderRight = createEl('div', 'gt-toolbar-group');
+
+      diffToggleBtnEl = createEl('button', 'gt-btn tonal compact', '对比改动: 开');
+      diffToggleBtnEl.type = 'button';
+      diffToggleBtnEl.addEventListener('click', () => {
+        showDiffHighlight = !showDiffHighlight;
+        diffToggleBtnEl.className = showDiffHighlight ? 'gt-btn tonal compact' : 'gt-btn neutral compact';
+        diffToggleBtnEl.textContent = showDiffHighlight ? '对比改动: 开' : '对比改动: 关';
+        if (lastResultData) renderPolishResult(lastResultData);
+      });
+
       const rerunBtn = createEl('button', 'gt-btn neutral compact', '重新生成');
       rerunBtn.type = 'button';
       rerunBtn.addEventListener('click', () => {
@@ -791,7 +964,7 @@
       hideCardBtn.addEventListener('click', () => {
         resultCardEl.hidden = true;
       });
-      cardHeaderRight.append(rerunBtn, hideCardBtn);
+      cardHeaderRight.append(diffToggleBtnEl, rerunBtn, hideCardBtn);
       cardHeader.append(cardHeaderLeft, cardHeaderRight);
 
       resultBodyEl = createEl('div', 'gt-card-body');
@@ -831,7 +1004,15 @@
 
   function updatePhrasebookCountButton() {
     if (!phrasebookToggleBtn) return;
-    phrasebookToggleBtn.textContent = `错题本 (${phrasebookCache.length})`;
+    const dueCount = getDueItemsCount();
+    if (dueCount > 0) {
+      const dot = createEl('span', 'gt-due-dot');
+      dot.title = `艾宾浩斯遗忘曲线提醒：今日有 ${dueCount} 条易错表达待复习`;
+      const txt = createEl('span', '', `错题本 (${phrasebookCache.length} · 待复习 ${dueCount})`);
+      phrasebookToggleBtn.replaceChildren(dot, txt);
+    } else {
+      phrasebookToggleBtn.replaceChildren(document.createTextNode(`错题本 (${phrasebookCache.length})`));
+    }
   }
 
   function toggleDrawer(which) {
@@ -952,13 +1133,91 @@
     const footer = createEl('div', 'gt-row');
     const saveBtn = createEl('button', 'gt-btn tonal', '保存设置');
     saveBtn.type = 'button';
+
+    // Cloud Sync (Private GitHub Gist) Section
+    const divider = createEl('div', 'gt-divider');
+    const syncGrid = createEl('div', 'gt-form-grid');
+
+    const tokenField = createEl('div', 'gt-field');
+    const tokenLabel = createEl('div', 'gt-label');
+    tokenLabel.appendChild(createEl('span', '', '多端云同步：GitHub Token（仅需 gist 权限）'));
+    const tokenLink = createEl('a', 'gt-link', '一键生成 Token ↗');
+    tokenLink.href = 'https://github.com/settings/tokens/new?scopes=gist&description=Phrase+Polish+Sync';
+    tokenLink.target = '_blank';
+    tokenLink.rel = 'noopener noreferrer';
+    tokenLabel.appendChild(tokenLink);
+    const tokenInput = createEl('input', 'gt-input');
+    tokenInput.type = 'password';
+    tokenInput.placeholder = 'ghp_...（收藏与复习时自动双向同步到你的私有 Gist）';
+    tokenInput.value = cachedSettings.gistToken || '';
+    tokenField.append(tokenLabel, tokenInput);
+
+    const gistField = createEl('div', 'gt-field');
+    const gistLabel = createEl('div', 'gt-label');
+    gistLabel.appendChild(createEl('span', '', '私有 Gist ID（留空自动查找或新建）'));
+    if (cachedSettings.gistHtmlUrl) {
+      const openGist = createEl('a', 'gt-link', '查看云端笔记 ↗');
+      openGist.href = cachedSettings.gistHtmlUrl;
+      openGist.target = '_blank';
+      openGist.rel = 'noopener noreferrer';
+      gistLabel.appendChild(openGist);
+    }
+    const gistIdInput = createEl('input', 'gt-input');
+    gistIdInput.type = 'text';
+    gistIdInput.placeholder = '留空即可：第二台电脑只填同一 Token 也会自动发现绑定';
+    gistIdInput.value = cachedSettings.gistId || '';
+    gistField.append(gistLabel, gistIdInput);
+
+    syncGrid.append(tokenField, gistField);
+
+    const syncStatusText = createEl(
+      'span',
+      'gt-meta-tag',
+      cachedSettings.lastSyncAt ? `上次云同步：${cachedSettings.lastSyncAt.slice(0, 16).replace('T', ' ')}` : ''
+    );
+
+    const syncNowBtn = createEl('button', 'gt-btn neutral', '⇄ 保存并立即双向云同步');
+    syncNowBtn.type = 'button';
+    syncNowBtn.addEventListener('click', async () => {
+      syncNowBtn.disabled = true;
+      syncNowBtn.textContent = '正在同步…';
+      await persistSettings({
+        apiKey: keyInput.value.trim(),
+        cloudModel: modelSelect.value,
+        roleContext: ctxInput.value.trim(),
+        triggerMode: modeSelect.value,
+        gistToken: tokenInput.value.trim(),
+        gistId: gistIdInput.value.trim()
+      });
+      const res = await chrome.runtime.sendMessage({
+        type: 'SYNC_GIST',
+        payload: {
+          gistToken: tokenInput.value.trim(),
+          gistId: gistIdInput.value.trim()
+        }
+      });
+      syncNowBtn.disabled = false;
+      if (res?.ok) {
+        gistIdInput.value = res.data.gistId || '';
+        phrasebookCache = res.data.items || phrasebookCache;
+        updatePhrasebookCountButton();
+        syncStatusText.textContent = `✓ 已同步 ${res.data.total} 条至私有 Gist`;
+        syncNowBtn.textContent = '⇄ 保存并立即双向云同步';
+      } else {
+        syncStatusText.textContent = `⚠️ ${res?.error || '同步失败'}`;
+        syncNowBtn.textContent = '⇄ 重试云同步';
+      }
+    });
+
     saveBtn.addEventListener('click', async () => {
       saveBtn.disabled = true;
       await persistSettings({
         apiKey: keyInput.value.trim(),
         cloudModel: modelSelect.value,
         roleContext: ctxInput.value.trim(),
-        triggerMode: modeSelect.value
+        triggerMode: modeSelect.value,
+        gistToken: tokenInput.value.trim(),
+        gistId: gistIdInput.value.trim()
       });
       saveBtn.disabled = false;
       toggleDrawer('settings');
@@ -967,21 +1226,46 @@
         triggerPolish(text, true);
       }
     });
-    footer.appendChild(saveBtn);
+    footer.append(saveBtn, syncNowBtn, syncStatusText);
 
-    body.append(grid, ctxField, modeField, footer);
+    body.append(grid, ctxField, modeField, divider, syncGrid, footer);
     settingsDrawerEl.replaceChildren(header, body);
   }
 
   function renderPhrasebookDrawer() {
+    const dueCount = getDueItemsCount();
     const header = createEl('header', 'gt-card-header');
     const left = createEl('div', 'gt-card-header-left');
     left.append(
       createEl('span', 'gt-card-title', `地道表达错题收藏本 (${phrasebookCache.length})`),
-      createEl('span', 'gt-meta-tag', '保存在当前浏览器本地存储 · 支持导出备份')
+      createEl(
+        'span',
+        'gt-meta-tag',
+        cachedSettings.gistId ? '已开启私有 GitHub Gist 多端同步' : '本地存储 · 可在设置中绑定私有 Gist 多端同步'
+      )
     );
 
     const right = createEl('div', 'gt-toolbar-group');
+
+    if (cachedSettings.gistToken) {
+      const cloudSyncBtn = createEl('button', 'gt-btn tonal compact', '⇄ 云同步');
+      cloudSyncBtn.type = 'button';
+      cloudSyncBtn.addEventListener('click', async () => {
+        cloudSyncBtn.disabled = true;
+        cloudSyncBtn.textContent = '同步中…';
+        const res = await chrome.runtime.sendMessage({ type: 'SYNC_GIST', payload: {} });
+        cloudSyncBtn.disabled = false;
+        if (res?.ok && Array.isArray(res.data?.items)) {
+          phrasebookCache = res.data.items;
+          updatePhrasebookCountButton();
+          renderPhrasebookDrawer();
+        } else {
+          cloudSyncBtn.textContent = '同步失败';
+        }
+      });
+      right.appendChild(cloudSyncBtn);
+    }
+
     const exportMdBtn = createEl('button', 'gt-btn neutral compact', '导出 Markdown');
     exportMdBtn.type = 'button';
     exportMdBtn.addEventListener('click', () => downloadPhrasebookFile('md'));
@@ -1024,32 +1308,61 @@
 
     const body = createEl('div', 'gt-drawer-body');
     const controlsRow = createEl('div', 'gt-row');
+
+    const allFilterBtn = createEl(
+      'button',
+      !pbFilterDueOnly ? 'gt-btn tonal compact' : 'gt-btn neutral compact',
+      `全部 (${phrasebookCache.length})`
+    );
+    allFilterBtn.type = 'button';
+    allFilterBtn.addEventListener('click', () => {
+      pbFilterDueOnly = false;
+      renderPhrasebookDrawer();
+    });
+
+    const dueFilterBtn = createEl(
+      'button',
+      pbFilterDueOnly ? 'gt-btn tonal compact' : 'gt-btn neutral compact',
+      `⏰ 今日待复习 (${dueCount})`
+    );
+    dueFilterBtn.type = 'button';
+    dueFilterBtn.addEventListener('click', () => {
+      pbFilterDueOnly = !pbFilterDueOnly;
+      if (pbFilterDueOnly) pbQuizMode = true; // Auto-enable recall mask when reviewing due items!
+      renderPhrasebookDrawer();
+    });
+
     const searchInput = createEl('input', 'gt-input');
     searchInput.type = 'search';
     searchInput.placeholder = '搜索原句、地道表达或关键词（如 retest、NG）…';
     searchInput.value = pbSearchQuery;
 
-    const quizBtn = createEl('button', pbQuizMode ? 'gt-btn tonal' : 'gt-btn neutral', pbQuizMode ? '✓ 遮挡自测中（点击地道句揭晓）' : '开启遮挡自测');
+    const quizBtn = createEl(
+      'button',
+      pbQuizMode ? 'gt-btn tonal compact' : 'gt-btn neutral compact',
+      pbQuizMode ? '✓ 遮挡自测中' : '遮挡自测'
+    );
     quizBtn.type = 'button';
     quizBtn.addEventListener('click', () => {
       pbQuizMode = !pbQuizMode;
       renderPhrasebookDrawer();
     });
 
-    controlsRow.append(searchInput, quizBtn);
+    controlsRow.append(allFilterBtn, dueFilterBtn, searchInput, quizBtn);
 
     const listEl = createEl('div', 'gt-pb-list');
     const renderItems = () => {
       const q = searchInput.value.trim().toLowerCase();
       pbSearchQuery = searchInput.value;
-      const filtered = q
-        ? phrasebookCache.filter((item) =>
-            [item.originalText, item.polishedText, item.scenario, item.proTip, ...(item.issuesSummary || [])]
-              .join(' ')
-              .toLowerCase()
-              .includes(q)
-          )
-        : phrasebookCache;
+      let filtered = pbFilterDueOnly ? phrasebookCache.filter(isItemDueForReview) : phrasebookCache;
+      if (q) {
+        filtered = filtered.filter((item) =>
+          [item.originalText, item.polishedText, item.scenario, item.proTip, ...(item.issuesSummary || [])]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        );
+      }
 
       if (filtered.length === 0) {
         listEl.replaceChildren(
@@ -1058,18 +1371,33 @@
             'gt-sug-nuance',
             phrasebookCache.length === 0
               ? '暂无收藏记录。润色句子后点击任意改写方案下的「记入错题本」，即可在这里随时查阅、自测或导出备份。'
-              : '未找到匹配的收藏记录。'
+              : pbFilterDueOnly
+                ? '🎉 太棒了！今日按艾宾浩斯遗忘曲线到期的表达已全部复习完毕。'
+                : '未找到匹配的收藏记录。'
           )
         );
         return;
       }
 
       const nodes = filtered.map((item) => {
+        const isDue = isItemDueForReview(item);
+        const stageIdx = Math.min((item.reviewStage || 0) + 1, EBBINGHAUS_DAYS.length - 1);
+        const nextDays = EBBINGHAUS_DAYS[stageIdx];
+
         const card = createEl('div', 'gt-pb-item');
         const top = createEl('div', 'gt-sug-top');
+        const leftMeta = createEl('span', 'gt-sug-scenario', item.scenario || '地道表达');
+        if (isDue) {
+          leftMeta.appendChild(createEl('span', 'gt-pill warn', '待复习'));
+        }
+        const nextDateStr = item.nextReviewAt ? item.nextReviewAt.slice(0, 10) : '';
         top.append(
-          createEl('span', 'gt-sug-scenario', item.scenario || '地道表达'),
-          createEl('span', 'gt-meta-tag', `${(item.createdAt || '').slice(0, 10)} · 已复习 ${item.reviewCount || 0} 次`)
+          leftMeta,
+          createEl(
+            'span',
+            'gt-meta-tag',
+            `已复习 ${item.reviewCount || 0} 次${nextDateStr ? ` · 下次复习 ${nextDateStr}` : ''}`
+          )
         );
 
         const orig = createEl('div', 'gt-pb-orig', `原句：${item.originalText}`);
@@ -1093,13 +1421,31 @@
           setTimeout(() => { cpBtn.textContent = '复制'; }, 1300);
         });
 
-        const revBtn = createEl('button', 'gt-btn neutral compact', '打卡复习 +1');
-        revBtn.type = 'button';
-        revBtn.addEventListener('click', async () => {
-          const res = await chrome.runtime.sendMessage({ type: 'UPDATE_PHRASEBOOK_REVIEW', payload: { id: item.id } });
+        const remBtn = createEl('button', 'gt-btn saved compact', `✓ 记住了 (${nextDays}天后复测)`);
+        remBtn.type = 'button';
+        remBtn.addEventListener('click', async () => {
+          const res = await chrome.runtime.sendMessage({
+            type: 'UPDATE_PHRASEBOOK_REVIEW',
+            payload: { id: item.id, outcome: 'remembered' }
+          });
           if (res?.ok && Array.isArray(res.data)) {
             phrasebookCache = res.data;
-            renderItems();
+            updatePhrasebookCountButton();
+            renderPhrasebookDrawer();
+          }
+        });
+
+        const againBtn = createEl('button', 'gt-btn neutral compact', '↻ 明天再测');
+        againBtn.type = 'button';
+        againBtn.addEventListener('click', async () => {
+          const res = await chrome.runtime.sendMessage({
+            type: 'UPDATE_PHRASEBOOK_REVIEW',
+            payload: { id: item.id, outcome: 'again' }
+          });
+          if (res?.ok && Array.isArray(res.data)) {
+            phrasebookCache = res.data;
+            updatePhrasebookCountButton();
+            renderPhrasebookDrawer();
           }
         });
 
@@ -1110,11 +1456,11 @@
           if (res?.ok && Array.isArray(res.data)) {
             phrasebookCache = res.data;
             updatePhrasebookCountButton();
-            renderItems();
+            renderPhrasebookDrawer();
           }
         });
 
-        act.append(cpBtn, revBtn, delBtn);
+        act.append(cpBtn, remBtn, againBtn, delBtn);
         card.appendChild(act);
         return card;
       });
@@ -1203,7 +1549,12 @@
       savedOriginalBeforeFillBack = '';
       if (restoreDraftBtn) restoreDraftBtn.hidden = true;
       if (resultCardEl) resultCardEl.hidden = true;
-      if (hostEl && activeDrawer === 'none') {
+      // If there are Ebbinghaus due items today, keep toolbar visible as a gentle review reminder!
+      if (getDueItemsCount() > 0) {
+        ensureMounted();
+        hostEl.hidden = false;
+        polishTriggerBtn.hidden = true;
+      } else if (hostEl && activeDrawer === 'none') {
         hostEl.hidden = true;
       }
       return;
@@ -1216,6 +1567,7 @@
 
     ensureMounted();
     hostEl.hidden = false;
+    polishTriggerBtn.hidden = false;
     updatePolishButtonLabel(trimmed);
 
     // If user changed the input text in manual mode, collapse previous stale result card cleanly
@@ -1425,6 +1777,15 @@
         const eng = createEl('div', 'gt-sug-english', sug.english);
         row.append(top, eng);
 
+        // Word-level Inline Diff highlight (when source is English and diff toggle is active)
+        const baseOrig = data.originalText || currentDraftText;
+        if (showDiffHighlight && baseOrig && !isChineseDominant(baseOrig)) {
+          const diffEl = renderWordDiffElement(baseOrig, sug.english);
+          if (diffEl) {
+            row.appendChild(diffEl);
+          }
+        }
+
         if (sug.chinese_nuance) {
           row.appendChild(createEl('div', 'gt-sug-nuance', sug.chinese_nuance));
         }
@@ -1572,8 +1933,25 @@
     }
 
     const initialText = getCurrentInputText();
-    if (initialText) {
-      handleInputUpdated(initialText);
+    handleInputUpdated(initialText);
+
+    // Silent background Gist pull/merge on page open if token is configured and >10 min since last sync
+    if (cachedSettings.gistToken && cachedSettings.autoCloudSync !== false) {
+      const lastMs = Date.parse(cachedSettings.lastSyncAt || '') || 0;
+      if (Date.now() - lastMs > 10 * 60 * 1000) {
+        try {
+          const syncRes = await chrome.runtime.sendMessage({ type: 'SYNC_GIST', payload: {} });
+          if (syncRes?.ok && Array.isArray(syncRes.data?.items)) {
+            phrasebookCache = syncRes.data.items;
+            updatePhrasebookCountButton();
+            if (!getCurrentInputText() && getDueItemsCount() > 0) {
+              handleInputUpdated('');
+            }
+          }
+        } catch {
+          // Ignore silent sync error
+        }
+      }
     }
   }
 

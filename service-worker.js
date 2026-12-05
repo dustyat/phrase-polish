@@ -15,8 +15,18 @@ const DEFAULT_SETTINGS = {
   apiKey: '',
   cloudModel: 'gemini-4-hydrogen',
   roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
-  triggerMode: 'manual' // 'manual' (default: click button to polish) | 'auto'
+  triggerMode: 'manual', // 'manual' (default: click button to polish) | 'auto'
+  gistToken: '',
+  gistId: '',
+  gistHtmlUrl: '',
+  lastSyncAt: '',
+  autoCloudSync: true
 };
+
+const EBBINGHAUS_DAYS = [1, 3, 7, 14, 30, 60];
+const DAY_MS = 86_400_000;
+const GIST_SYNC_FILENAME = 'phrase-polish-sync.json';
+const GIST_MD_FILENAME = 'phrase-polish-notes.md';
 
 const CACHE_KEY = 'polishResultCache';
 const MAX_CACHE_ENTRIES = 25;
@@ -156,7 +166,8 @@ function handleMessage(message, _sender, sendResponse) {
         }
         case 'GET_PHRASEBOOK': {
           const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
-          sendResponse({ ok: true, data: phrasebook });
+          const normalized = phrasebook.map(normalizePhrasebookEntry);
+          sendResponse({ ok: true, data: normalized });
           break;
         }
         case 'DELETE_PHRASEBOOK_ITEM': {
@@ -165,13 +176,21 @@ function handleMessage(message, _sender, sendResponse) {
           break;
         }
         case 'UPDATE_PHRASEBOOK_REVIEW': {
-          const updated = await markPhrasebookReviewed(message.payload?.id);
+          const updated = await markPhrasebookReviewed(
+            message.payload?.id,
+            message.payload?.outcome || 'remembered'
+          );
           sendResponse({ ok: true, data: updated });
           break;
         }
         case 'IMPORT_PHRASEBOOK': {
           const merged = await importPhrasebookItems(message.payload?.items);
           sendResponse({ ok: true, data: merged });
+          break;
+        }
+        case 'SYNC_GIST': {
+          const syncRes = await syncPhrasebookWithGist(message.payload || {});
+          sendResponse({ ok: true, data: syncRes });
           break;
         }
         case 'CHECK_LOCAL_AI': {
@@ -627,8 +646,58 @@ function parsePolishJson(rawText, originalText) {
 }
 
 /**
- * Phrasebook ("原句 vs 地道表达" 错题收藏本) CRUD in chrome.storage.local
+ * Ebbinghaus Spaced Repetition & Phrasebook CRUD + Bidirectional Private GitHub Gist Sync
  */
+function computeFallbackNextReview(raw) {
+  const stage = Math.max(0, Math.min(Number(raw?.reviewStage ?? raw?.reviewCount ?? 0), EBBINGHAUS_DAYS.length - 1));
+  const baseStr = raw?.lastReviewedAt || raw?.createdAt || new Date().toISOString();
+  const baseMs = Date.parse(baseStr);
+  const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  return new Date(startMs + EBBINGHAUS_DAYS[stage] * DAY_MS).toISOString();
+}
+
+function normalizePhrasebookEntry(raw) {
+  const reviewCount = Number(raw?.reviewCount) || 0;
+  const reviewStage = Math.max(
+    0,
+    Math.min(
+      typeof raw?.reviewStage === 'number' ? raw.reviewStage : Math.min(reviewCount, EBBINGHAUS_DAYS.length - 1),
+      EBBINGHAUS_DAYS.length - 1
+    )
+  );
+  return {
+    id: String(raw?.id || `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+    originalText: String(raw?.originalText || '').trim(),
+    polishedText: String(raw?.polishedText || '').trim(),
+    scenario: String(raw?.scenario || '地道专业表达'),
+    chineseNuance: String(raw?.chineseNuance || ''),
+    issuesSummary: Array.isArray(raw?.issuesSummary) ? raw.issuesSummary.map(String) : [],
+    proTip: String(raw?.proTip || ''),
+    engineLabel: String(raw?.engineLabel || ''),
+    createdAt: String(raw?.createdAt || new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt || raw?.createdAt || new Date().toISOString()),
+    lastReviewedAt: raw?.lastReviewedAt ? String(raw.lastReviewedAt) : '',
+    reviewCount,
+    reviewStage,
+    nextReviewAt: raw?.nextReviewAt ? String(raw.nextReviewAt) : computeFallbackNextReview(raw)
+  };
+}
+
+function entryIdentityKey(entry) {
+  return `${String(entry.originalText || '').trim().toLowerCase()}||${String(entry.polishedText || '').trim().toLowerCase()}`;
+}
+
+async function triggerBackgroundCloudSync() {
+  try {
+    const settings = await getSettings();
+    if (settings.autoCloudSync !== false && settings.gistToken && settings.gistToken.trim()) {
+      await syncPhrasebookWithGist({});
+    }
+  } catch {
+    // Silent on background auto-sync so local operations never fail on offline networks
+  }
+}
+
 async function savePhrasebookItem(item) {
   const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
 
@@ -644,52 +713,86 @@ async function savePhrasebookItem(item) {
       entry.polishedText.toLowerCase() === polishedText.toLowerCase()
   );
 
-  const entry = {
-    id: existingIdx >= 0 ? phrasebook[existingIdx].id : `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  const prev = existingIdx >= 0 ? normalizePhrasebookEntry(phrasebook[existingIdx]) : null;
+  const nowIso = new Date().toISOString();
+
+  const entry = normalizePhrasebookEntry({
+    id: prev ? prev.id : `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     originalText,
     polishedText,
     scenario: String(item?.scenario || '地道专业表达'),
     chineseNuance: String(item?.chineseNuance || ''),
     issuesSummary: Array.isArray(item?.issues)
       ? item.issues.map((i) => `${i.fragment ? `[${i.fragment}] ` : ''}${i.fix_point || i.problem}`).filter(Boolean)
-      : [],
-    proTip: String(item?.proTip || ''),
-    engineLabel: String(item?.engineLabel || ''),
-    createdAt: existingIdx >= 0 ? phrasebook[existingIdx].createdAt : new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    reviewCount: existingIdx >= 0 ? (phrasebook[existingIdx].reviewCount || 0) : 0
-  };
+      : prev?.issuesSummary || [],
+    proTip: String(item?.proTip || prev?.proTip || ''),
+    engineLabel: String(item?.engineLabel || prev?.engineLabel || ''),
+    createdAt: prev ? prev.createdAt : nowIso,
+    updatedAt: nowIso,
+    lastReviewedAt: prev?.lastReviewedAt || '',
+    reviewCount: prev ? prev.reviewCount : 0,
+    reviewStage: prev ? prev.reviewStage : 0,
+    nextReviewAt: prev ? prev.nextReviewAt : new Date(Date.now() + EBBINGHAUS_DAYS[0] * DAY_MS).toISOString()
+  });
 
-  let nextList;
-  if (existingIdx >= 0) {
-    nextList = phrasebook.with(existingIdx, entry);
-  } else {
-    nextList = [entry, ...phrasebook];
-  }
-
+  const nextList = existingIdx >= 0 ? phrasebook.with(existingIdx, entry) : [entry, ...phrasebook];
   await chrome.storage.local.set({ phrasebook: nextList });
+  await triggerBackgroundCloudSync();
+
   return { entry, total: nextList.length, alreadyExisted: existingIdx >= 0 };
 }
 
 async function deletePhrasebookItem(id) {
-  const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
-  const nextList = phrasebook.filter((entry) => entry.id !== id);
-  await chrome.storage.local.set({ phrasebook: nextList });
+  const { phrasebook = [], phrasebookDeletedIds = [] } = await chrome.storage.local.get([
+    'phrasebook',
+    'phrasebookDeletedIds'
+  ]);
+  const target = phrasebook.find((entry) => entry.id === id);
+  const nextList = phrasebook.filter((entry) => entry.id !== id).map(normalizePhrasebookEntry);
+
+  const tombstones = [...phrasebookDeletedIds];
+  if (id && !tombstones.includes(id)) tombstones.unshift(id);
+  if (target) {
+    const key = entryIdentityKey(target);
+    if (!tombstones.includes(key)) tombstones.unshift(key);
+  }
+  if (tombstones.length > 500) tombstones.length = 500;
+
+  await chrome.storage.local.set({
+    phrasebook: nextList,
+    phrasebookDeletedIds: tombstones
+  });
+  await triggerBackgroundCloudSync();
   return nextList;
 }
 
-async function markPhrasebookReviewed(id) {
+async function markPhrasebookReviewed(id, outcome = 'remembered') {
   const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
   const idx = phrasebook.findIndex((entry) => entry.id === id);
-  if (idx === -1) return phrasebook;
+  if (idx === -1) return phrasebook.map(normalizePhrasebookEntry);
 
-  const target = phrasebook[idx];
-  const updated = phrasebook.with(idx, {
+  const target = normalizePhrasebookEntry(phrasebook[idx]);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const nextStage =
+    outcome === 'again'
+      ? 0
+      : Math.min((target.reviewStage || 0) + 1, EBBINGHAUS_DAYS.length - 1);
+  const intervalDays = EBBINGHAUS_DAYS[nextStage];
+
+  const updatedEntry = {
     ...target,
     reviewCount: (target.reviewCount || 0) + 1,
-    lastReviewedAt: new Date().toISOString()
-  });
+    reviewStage: nextStage,
+    lastReviewedAt: nowIso,
+    updatedAt: nowIso,
+    nextReviewAt: new Date(nowMs + intervalDays * DAY_MS).toISOString()
+  };
+
+  const updated = phrasebook.with(idx, updatedEntry).map(normalizePhrasebookEntry);
   await chrome.storage.local.set({ phrasebook: updated });
+  await triggerBackgroundCloudSync();
   return updated;
 }
 
@@ -698,7 +801,7 @@ async function importPhrasebookItems(incomingItems) {
     throw new Error('导入文件格式无效：未找到错题数组。');
   }
   const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
-  const merged = [...phrasebook];
+  const merged = phrasebook.map(normalizePhrasebookEntry);
 
   for (const raw of incomingItems) {
     const orig = String(raw?.originalText || '').trim();
@@ -709,22 +812,210 @@ async function importPhrasebookItems(incomingItems) {
       (e) => e.originalText.toLowerCase() === orig.toLowerCase() && e.polishedText.toLowerCase() === good.toLowerCase()
     );
     if (!exists) {
-      merged.push({
-        id: String(raw.id || `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
-        originalText: orig,
-        polishedText: good,
-        scenario: String(raw.scenario || '地道专业表达'),
-        chineseNuance: String(raw.chineseNuance || ''),
-        issuesSummary: Array.isArray(raw.issuesSummary) ? raw.issuesSummary.map(String) : [],
-        proTip: String(raw.proTip || ''),
-        engineLabel: String(raw.engineLabel || ''),
-        createdAt: String(raw.createdAt || new Date().toISOString()),
-        updatedAt: new Date().toISOString(),
-        reviewCount: Number(raw.reviewCount) || 0
-      });
+      merged.push(normalizePhrasebookEntry(raw));
     }
   }
 
   await chrome.storage.local.set({ phrasebook: merged });
+  await triggerBackgroundCloudSync();
   return merged;
+}
+
+function buildGistMarkdown(items) {
+  const today = new Date().toISOString().slice(0, 10);
+  const lines = [
+    `# Phrase Polish — 职场英语地道表达错题本`,
+    '',
+    `> 最近云同步：${today} · 共沉淀 **${items.length}** 条表达`,
+    ''
+  ];
+
+  items.forEach((item, index) => {
+    lines.push(`## ${index + 1}. [${item.scenario || '职场沟通'}] (${(item.createdAt || '').slice(0, 10)})`);
+    lines.push(`- **我的原句**：\`${item.originalText}\``);
+    lines.push(`- **地道表达**：**${item.polishedText}**`);
+    if (item.chineseNuance) lines.push(`- **语感说明**：${item.chineseNuance}`);
+    if (Array.isArray(item.issuesSummary) && item.issuesSummary.length > 0) {
+      lines.push(`- **修改要点**：${item.issuesSummary.join('；')}`);
+    }
+    if (item.proTip) lines.push(`- **规律总结**：${item.proTip}`);
+    lines.push(`- **复习进度**：已复习 ${item.reviewCount || 0} 次（间隔阶段 #${(item.reviewStage || 0) + 1}）`);
+    lines.push('');
+  });
+
+  return lines.join('\n');
+}
+
+function mergePhrasebookCollections(localItems, remoteItems, localDeleted, remoteDeleted) {
+  const deletedSet = new Set([...(localDeleted || []), ...(remoteDeleted || [])]);
+  const map = new Map();
+
+  for (const raw of [...remoteItems, ...localItems]) {
+    const item = normalizePhrasebookEntry(raw);
+    if (!item.originalText || !item.polishedText) continue;
+    const key = entryIdentityKey(item);
+    if (deletedSet.has(item.id) || deletedSet.has(key)) continue;
+
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+      continue;
+    }
+
+    const prevTs = Date.parse(prev.updatedAt || prev.createdAt) || 0;
+    const curTs = Date.parse(item.updatedAt || item.createdAt) || 0;
+    const newer = curTs >= prevTs ? item : prev;
+    const older = curTs >= prevTs ? prev : item;
+
+    map.set(key, {
+      ...older,
+      ...newer,
+      reviewCount: Math.max(prev.reviewCount || 0, item.reviewCount || 0),
+      reviewStage: Math.max(prev.reviewStage || 0, item.reviewStage || 0)
+    });
+  }
+
+  const mergedItems = [...map.values()].toSorted(
+    (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+  );
+  const mergedDeleted = [...deletedSet].slice(0, 500);
+  return { mergedItems, mergedDeleted };
+}
+
+async function githubGistRequest(pathSuffix, method, token, bodyObj = null) {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  if (bodyObj) headers['Content-Type'] = 'application/json';
+
+  const resp = await fetch(`https://api.github.com${pathSuffix}`, {
+    method,
+    headers,
+    body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+    signal: AbortSignal.timeout(18000)
+  });
+
+  if (!resp.ok) {
+    let msg = resp.statusText;
+    try {
+      const errJson = await resp.json();
+      msg = errJson?.message || msg;
+    } catch {
+      // Ignore parse error
+    }
+    throw new Error(`GitHub Gist 同步失败 (${resp.status})：${msg}`);
+  }
+  return await resp.json();
+}
+
+async function discoverExistingSyncGist(token) {
+  const gists = await githubGistRequest('/gists?per_page=50', 'GET', token);
+  if (!Array.isArray(gists)) return null;
+  return gists.find((g) => g?.files && Object.hasOwn(g.files, GIST_SYNC_FILENAME)) || null;
+}
+
+async function syncPhrasebookWithGist(overrideConfig = {}) {
+  const settings = await getSettings();
+  const token = String(overrideConfig.gistToken ?? settings.gistToken ?? '').trim();
+  let gistId = String(overrideConfig.gistId ?? settings.gistId ?? '').trim();
+
+  if (!token) {
+    throw new Error('请先填入带有 gist 权限的 GitHub Personal Access Token。');
+  }
+
+  const { phrasebook = [], phrasebookDeletedIds = [] } = await chrome.storage.local.get([
+    'phrasebook',
+    'phrasebookDeletedIds'
+  ]);
+  const localNormalized = phrasebook.map(normalizePhrasebookEntry);
+
+  // Auto-discover existing Phrase Polish sync Gist on a 2nd computer if gistId is left empty
+  if (!gistId) {
+    const found = await discoverExistingSyncGist(token);
+    if (found?.id) {
+      gistId = found.id;
+    }
+  }
+
+  let remoteItems = [];
+  let remoteDeleted = [];
+  let gistMeta = null;
+
+  if (gistId) {
+    gistMeta = await githubGistRequest(`/gists/${encodeURIComponent(gistId)}`, 'GET', token);
+    const syncFile = gistMeta?.files?.[GIST_SYNC_FILENAME];
+    if (syncFile?.content) {
+      try {
+        const parsed = JSON.parse(syncFile.content);
+        if (Array.isArray(parsed?.items)) remoteItems = parsed.items;
+        if (Array.isArray(parsed?.deletedIds)) remoteDeleted = parsed.deletedIds;
+      } catch {
+        // Ignore corrupted remote file and overwrite cleanly below
+      }
+    }
+  }
+
+  const { mergedItems, mergedDeleted } = mergePhrasebookCollections(
+    localNormalized,
+    remoteItems,
+    phrasebookDeletedIds,
+    remoteDeleted
+  );
+
+  const nowIso = new Date().toISOString();
+  const gistFilesPayload = {
+    [GIST_MD_FILENAME]: {
+      content: buildGistMarkdown(mergedItems)
+    },
+    [GIST_SYNC_FILENAME]: {
+      content: JSON.stringify(
+        {
+          version: 1,
+          updatedAt: nowIso,
+          items: mergedItems,
+          deletedIds: mergedDeleted
+        },
+        null,
+        2
+      )
+    }
+  };
+
+  if (gistId) {
+    gistMeta = await githubGistRequest(`/gists/${encodeURIComponent(gistId)}`, 'PATCH', token, {
+      description: 'Phrase Polish — 职场英语地道表达错题本 (双向自动同步)',
+      files: gistFilesPayload
+    });
+  } else {
+    gistMeta = await githubGistRequest('/gists', 'POST', token, {
+      description: 'Phrase Polish — 职场英语地道表达错题本 (双向自动同步)',
+      public: false,
+      files: gistFilesPayload
+    });
+    gistId = gistMeta.id;
+  }
+
+  const updatedSettings = {
+    ...settings,
+    gistToken: token,
+    gistId,
+    gistHtmlUrl: String(gistMeta?.html_url || ''),
+    lastSyncAt: nowIso
+  };
+
+  await chrome.storage.local.set({
+    phrasebook: mergedItems,
+    phrasebookDeletedIds: mergedDeleted,
+    settings: updatedSettings
+  });
+
+  return {
+    items: mergedItems,
+    gistId,
+    gistHtmlUrl: updatedSettings.gistHtmlUrl,
+    lastSyncAt: nowIso,
+    total: mergedItems.length
+  };
 }

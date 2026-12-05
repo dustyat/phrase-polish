@@ -102,7 +102,7 @@
 </head>
 <body>
   <h1>Privacy Policy — Phrase Polish</h1>
-  <p class="meta">Last updated: December 4, 2026 | Effective for Chrome Extension: <strong>Phrase Polish — 职场英语润色 (for Google Translate)</strong></p>
+  <p class="meta">Last updated: December 5, 2026 | Effective for Chrome Extension: <strong>Phrase Polish — 职场英语润色 (for Google Translate)</strong></p>
 
   <div class="card">
     <strong>Summary / 核心摘要：</strong> Phrase Polish operates entirely on your device without any developer-operated backend servers, analytics, or tracking. Your settings, API key, and saved phrasebook items stay strictly in your local browser storage.
@@ -122,6 +122,7 @@
   <ul>
     <li><strong>Cloud Mode (Google Gemini API):</strong> When you configure a Google AI Studio API key and use the Cloud or Dual-Engine mode, the English draft you type into Google Translate is sent directly from your browser over HTTPS to Google's official Gemini API endpoint (<code>https://generativelanguage.googleapis.com/v1/interactions</code>) with <code>store: false</code> set in the request payload. Requests are governed by the <a href="https://ai.google.dev/gemini-api/terms" rel="noopener noreferrer">Google APIs &amp; Gemini API Terms of Service</a> and <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Google Privacy Policy</a>.</li>
     <li><strong>Local Mode (Chrome Built-in AI):</strong> When using Chrome's built-in on-device model, inference runs locally inside your browser with zero network transmission.</li>
+    <li><strong>Optional Cloud Sync (Private GitHub Gist):</strong> Only if you explicitly provide your own GitHub Personal Access Token, your saved phrasebook entries are synchronized directly between your browser and a private GitHub Gist under your own GitHub account via <code>https://api.github.com/gists</code>.</li>
   </ul>
 
   <h2>4. Data Sharing &amp; Sale (数据共享与出售声明)</h2>

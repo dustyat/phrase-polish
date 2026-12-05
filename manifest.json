@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Phrase Polish — 职场英语润色 (for Google Translate)",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "在翻译英文时自动诊断中式英语并给出多场景地道职场改写，支持回译核对与错题收藏复盘。",
   "permissions": [
     "storage"

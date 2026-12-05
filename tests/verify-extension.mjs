@@ -104,6 +104,9 @@ async function runTests() {
     clearInterval,
     Promise,
     Date,
+    Map,
+    Set,
+    Number,
     Math,
     JSON,
     Object,
@@ -322,6 +325,7 @@ async function runTests() {
     payload: {
       items: [
         {
+          id: 'pb_item_1',
           originalText: 'please check attachment',
           polishedText: 'Please find the attached file for your review.',
           scenario: '正式邮件沟通 (Email)'
@@ -331,6 +335,90 @@ async function runTests() {
   });
   assert.equal(pbImport.ok, true);
   assert.equal(pbImport.data.length, 1);
+  assert.equal(pbImport.data[0].reviewStage, 0);
+
+  // Test Ebbinghaus Spaced Repetition ('remembered' advances stage 0 -> 1 [3 days], 'again' resets to stage 0 [1 day])
+  const srsStep1 = await sendMessageToSW({
+    type: 'UPDATE_PHRASEBOOK_REVIEW',
+    payload: { id: 'pb_item_1', outcome: 'remembered' }
+  });
+  assert.equal(srsStep1.ok, true);
+  assert.equal(srsStep1.data[0].reviewStage, 1);
+  const diffDays1 = (Date.parse(srsStep1.data[0].nextReviewAt) - Date.now()) / 86_400_000;
+  assert.ok(diffDays1 > 2.8 && diffDays1 <= 3.1, `Expected ~3 days next review, got ${diffDays1}`);
+
+  const srsAgain = await sendMessageToSW({
+    type: 'UPDATE_PHRASEBOOK_REVIEW',
+    payload: { id: 'pb_item_1', outcome: 'again' }
+  });
+  assert.equal(srsAgain.ok, true);
+  assert.equal(srsAgain.data[0].reviewStage, 0);
+
+  // Test Bidirectional Private GitHub Gist Sync (auto-discovery + merge + tombstones)
+  let gistPatchedPayload = null;
+  mockFetchImpl = async (url, opts) => {
+    if (url === 'https://api.github.com/gists?per_page=50' && opts.method === 'GET') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [{ id: 'gist_abc123', files: { 'phrase-polish-sync.json': {} } }];
+        }
+      };
+    }
+    if (url === 'https://api.github.com/gists/gist_abc123' && opts.method === 'GET') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            id: 'gist_abc123',
+            html_url: 'https://gist.github.com/dustyat/gist_abc123',
+            files: {
+              'phrase-polish-sync.json': {
+                content: JSON.stringify({
+                  version: 1,
+                  items: [
+                    {
+                      id: 'pb_remote_1',
+                      originalText: 'wait your reply',
+                      polishedText: 'Looking forward to hearing from you.',
+                      scenario: '正式邮件沟通 (Email)',
+                      createdAt: '2026-12-01T00:00:00Z'
+                    }
+                  ],
+                  deletedIds: []
+                })
+              }
+            }
+          };
+        }
+      };
+    }
+    if (url === 'https://api.github.com/gists/gist_abc123' && opts.method === 'PATCH') {
+      gistPatchedPayload = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            id: 'gist_abc123',
+            html_url: 'https://gist.github.com/dustyat/gist_abc123'
+          };
+        }
+      };
+    }
+    throw new Error(`Unexpected URL in Gist test: ${url}`);
+  };
+
+  const gistSyncRes = await sendMessageToSW({
+    type: 'SYNC_GIST',
+    payload: { gistToken: 'ghp_testToken123', gistId: '' }
+  });
+  assert.equal(gistSyncRes.ok, true);
+  assert.equal(gistSyncRes.data.gistId, 'gist_abc123');
+  assert.equal(gistSyncRes.data.total, 2, 'Local and remote Gist items must merge to 2 items');
+  assert.ok(gistPatchedPayload.files['phrase-polish-notes.md'].content.includes('Looking forward to hearing from you.'));
 
   // 5. Verify ZIP Packager & Semver helpers for Chrome Web Store release automation
   assert.equal(compareSemver('1.0.1', '1.0.0'), 1);

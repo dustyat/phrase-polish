@@ -9,7 +9,10 @@ const panelSettings = document.getElementById('panel-settings');
 const phrasebookCountEl = document.getElementById('phrasebook-count');
 
 const pbSearchInput = document.getElementById('pb-search');
+const pbDueOnlyToggle = document.getElementById('pb-due-only');
+const pbDueLabel = document.getElementById('pb-due-label');
 const pbQuizToggle = document.getElementById('pb-quiz-mode');
+const pbSyncBtn = document.getElementById('pb-sync-btn');
 const pbExportBtn = document.getElementById('pb-export-md');
 const pbExportJsonBtn = document.getElementById('pb-export-json');
 const pbImportJsonBtn = document.getElementById('pb-import-json');
@@ -25,10 +28,23 @@ const localAiBadge = document.getElementById('local-ai-badge');
 const localAiDesc = document.getElementById('local-ai-desc');
 const roleContextInput = document.getElementById('role-context');
 const triggerModeSelect = document.getElementById('trigger-mode');
+const gistTokenInput = document.getElementById('gist-token');
+const gistIdInput = document.getElementById('gist-id');
+const gistSyncNowBtn = document.getElementById('gist-sync-now');
+const gistSyncHint = document.getElementById('gist-sync-hint');
 const saveToastEl = document.getElementById('save-toast');
+
+const EBBINGHAUS_DAYS = [1, 3, 7, 14, 30, 60];
 
 let allPhrasebookItems = [];
 let quizMode = false;
+let dueOnlyMode = false;
+
+function isItemDue(item) {
+  if (!item?.nextReviewAt) return false;
+  const ts = Date.parse(item.nextReviewAt);
+  return Number.isFinite(ts) && ts <= Date.now();
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -59,32 +75,37 @@ function formatShortDate(isoStr) {
 }
 
 function renderPhrasebook() {
-  phrasebookCountEl.textContent = String(allPhrasebookItems.length);
+  const dueCount = allPhrasebookItems.filter(isItemDue).length;
+  phrasebookCountEl.textContent = dueCount > 0 ? `${allPhrasebookItems.length} · 待复习 ${dueCount}` : String(allPhrasebookItems.length);
+  pbDueLabel.textContent = `待复习 (${dueCount})`;
 
   const query = pbSearchInput.value.trim().toLowerCase();
-  const filtered = query
-    ? allPhrasebookItems.filter((item) => {
-        const haystack = [
-          item.originalText,
-          item.polishedText,
-          item.scenario,
-          item.chineseNuance,
-          item.proTip,
-          ...(item.issuesSummary || [])
-        ]
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(query);
-      })
-    : allPhrasebookItems;
+  let filtered = dueOnlyMode ? allPhrasebookItems.filter(isItemDue) : allPhrasebookItems;
+  if (query) {
+    filtered = filtered.filter((item) => {
+      const haystack = [
+        item.originalText,
+        item.polishedText,
+        item.scenario,
+        item.chineseNuance,
+        item.proTip,
+        ...(item.issuesSummary || [])
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }
 
   if (filtered.length === 0) {
     const empty = el(
       'div',
       'empty-state',
       allPhrasebookItems.length === 0
-        ? '还没有收藏记录。\n在 Google Translate 粘贴英文句子后，点击任意地道改写下方的「☆ 记入错题本」，即可沉淀到这里定期复盘。'
-        : '没有匹配的收藏条目，请尝试其他关键词。'
+        ? '还没有收藏记录。\n在 Google Translate 润色英文句子后，点击「☆ 记入错题本」，即可按艾宾浩斯遗忘曲线定期复盘。'
+        : dueOnlyMode
+          ? '🎉 今日到期的表达已全部复习完毕！'
+          : '没有匹配的收藏条目，请尝试其他关键词。'
     );
     empty.style.whiteSpace = 'pre-line';
     pbListEl.replaceChildren(empty);
@@ -92,14 +113,17 @@ function renderPhrasebook() {
   }
 
   const cards = filtered.map((item) => {
+    const due = isItemDue(item);
+    const nextDays = EBBINGHAUS_DAYS[Math.min((item.reviewStage || 0) + 1, EBBINGHAUS_DAYS.length - 1)];
     const card = el('article', 'pb-item');
 
     const meta = el('div', 'pb-meta');
-    const scenario = el('span', 'pb-scenario', item.scenario || '地道表达');
+    const scenario = el('span', 'pb-scenario', `${item.scenario || '地道表达'}${due ? ' · ⏰ 待复习' : ''}`);
+    const nextStr = formatShortDate(item.nextReviewAt);
     const rightMeta = el(
       'span',
       '',
-      `${formatShortDate(item.updatedAt || item.createdAt)} · 已复习 ${item.reviewCount || 0} 次`
+      `已复习 ${item.reviewCount || 0} 次${nextStr ? ` · 下次 ${nextStr}` : ''}`
     );
     meta.append(scenario, rightMeta);
 
@@ -142,12 +166,25 @@ function renderPhrasebook() {
       }, 1300);
     });
 
-    const reviewBtn = el('button', 'btn', '打卡复习 +1');
+    const reviewBtn = el('button', 'btn primary', `✓ 记住了 (${nextDays}天)`);
     reviewBtn.type = 'button';
     reviewBtn.addEventListener('click', async () => {
       const res = await chrome.runtime.sendMessage({
         type: 'UPDATE_PHRASEBOOK_REVIEW',
-        payload: { id: item.id }
+        payload: { id: item.id, outcome: 'remembered' }
+      });
+      if (res?.ok && Array.isArray(res.data)) {
+        allPhrasebookItems = res.data;
+        renderPhrasebook();
+      }
+    });
+
+    const againBtn = el('button', 'btn', '↻ 明天再测');
+    againBtn.type = 'button';
+    againBtn.addEventListener('click', async () => {
+      const res = await chrome.runtime.sendMessage({
+        type: 'UPDATE_PHRASEBOOK_REVIEW',
+        payload: { id: item.id, outcome: 'again' }
       });
       if (res?.ok && Array.isArray(res.data)) {
         allPhrasebookItems = res.data;
@@ -168,7 +205,7 @@ function renderPhrasebook() {
       }
     });
 
-    actions.append(copyBtn, reviewBtn, delBtn);
+    actions.append(copyBtn, reviewBtn, againBtn, delBtn);
     card.appendChild(actions);
     return card;
   });
@@ -220,9 +257,28 @@ async function initPopup() {
   tabBtnSettings.addEventListener('click', () => switchTab('settings'));
 
   pbSearchInput.addEventListener('input', () => renderPhrasebook());
+  pbDueOnlyToggle.addEventListener('change', () => {
+    dueOnlyMode = pbDueOnlyToggle.checked;
+    if (dueOnlyMode) {
+      quizMode = true;
+      pbQuizToggle.checked = true;
+    }
+    renderPhrasebook();
+  });
   pbQuizToggle.addEventListener('change', () => {
     quizMode = pbQuizToggle.checked;
     renderPhrasebook();
+  });
+  pbSyncBtn.addEventListener('click', async () => {
+    pbSyncBtn.disabled = true;
+    pbSyncBtn.textContent = '同步中…';
+    const res = await chrome.runtime.sendMessage({ type: 'SYNC_GIST', payload: {} });
+    pbSyncBtn.disabled = false;
+    pbSyncBtn.textContent = '⇄ 云同步';
+    if (res?.ok && Array.isArray(res.data?.items)) {
+      allPhrasebookItems = res.data.items;
+      renderPhrasebook();
+    }
   });
   pbExportBtn.addEventListener('click', exportPhrasebookMarkdown);
   pbExportJsonBtn.addEventListener('click', () => {
@@ -282,6 +338,12 @@ async function initPopup() {
     cloudModelSelect.value = settings.cloudModel || 'gemini-4-hydrogen';
     roleContextInput.value = settings.roleContext || '';
     triggerModeSelect.value = settings.triggerMode || 'manual';
+    gistTokenInput.value = settings.gistToken || '';
+    gistIdInput.value = settings.gistId || '';
+    pbSyncBtn.hidden = !settings.gistToken;
+    if (settings.lastSyncAt) {
+      gistSyncHint.textContent = `上次成功同步：${settings.lastSyncAt.slice(0, 16).replace('T', ' ')}`;
+    }
 
     if (localStatus?.available) {
       localAiBadge.className = 'status-pill ok';
@@ -302,6 +364,29 @@ async function initPopup() {
     }
   }
 
+  gistSyncNowBtn.addEventListener('click', async () => {
+    gistSyncNowBtn.disabled = true;
+    gistSyncNowBtn.textContent = '同步中…';
+    const res = await chrome.runtime.sendMessage({
+      type: 'SYNC_GIST',
+      payload: {
+        gistToken: gistTokenInput.value.trim(),
+        gistId: gistIdInput.value.trim()
+      }
+    });
+    gistSyncNowBtn.disabled = false;
+    gistSyncNowBtn.textContent = '⇄ 立即云同步';
+    if (res?.ok) {
+      gistIdInput.value = res.data.gistId || '';
+      allPhrasebookItems = res.data.items || allPhrasebookItems;
+      pbSyncBtn.hidden = false;
+      gistSyncHint.textContent = `✓ 已成功双向同步 ${res.data.total} 条记录`;
+      renderPhrasebook();
+    } else {
+      gistSyncHint.textContent = `⚠️ ${res?.error || '同步失败'}`;
+    }
+  });
+
   settingsForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const payload = {
@@ -309,11 +394,14 @@ async function initPopup() {
       apiKey: apiKeyInput.value.trim(),
       cloudModel: cloudModelSelect.value,
       roleContext: roleContextInput.value.trim(),
-      triggerMode: triggerModeSelect.value
+      triggerMode: triggerModeSelect.value,
+      gistToken: gistTokenInput.value.trim(),
+      gistId: gistIdInput.value.trim()
     };
 
     const res = await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', payload });
     if (res?.ok) {
+      pbSyncBtn.hidden = !payload.gistToken;
       saveToastEl.textContent = '✓ 设置已保存，在 Google Translate 页面立即生效';
       setTimeout(() => {
         saveToastEl.textContent = '';

@@ -34,14 +34,21 @@
       <div class="pb-toolbar">
         <input id="pb-search" class="input search-input" type="search" placeholder="搜索原句、地道表达或关键词 (如 retest, NG)…">
         <div class="pb-toolbar-actions">
-          <label class="quiz-toggle" title="开启后默认模糊遮挡地道表达，方便先自己回忆改写再点击揭晓">
-            <input id="pb-quiz-mode" type="checkbox">
-            <span>遮挡自测</span>
-          </label>
           <div class="input-group">
-            <button id="pb-export-md" class="btn" type="button">导出 Markdown</button>
-            <button id="pb-export-json" class="btn" type="button">备份 JSON</button>
-            <button id="pb-import-json" class="btn" type="button">导入恢复</button>
+            <label class="quiz-toggle" title="仅显示按艾宾浩斯遗忘曲线到期的待复习词句">
+              <input id="pb-due-only" type="checkbox">
+              <span id="pb-due-label">待复习 (0)</span>
+            </label>
+            <label class="quiz-toggle" title="开启后默认模糊遮挡地道表达，方便先自己回忆改写再点击揭晓">
+              <input id="pb-quiz-mode" type="checkbox">
+              <span>遮挡自测</span>
+            </label>
+          </div>
+          <div class="input-group">
+            <button id="pb-sync-btn" class="btn" type="button" hidden>⇄ 云同步</button>
+            <button id="pb-export-md" class="btn" type="button">导出 MD</button>
+            <button id="pb-export-json" class="btn" type="button">备份</button>
+            <button id="pb-import-json" class="btn" type="button">恢复</button>
             <input id="pb-import-file" type="file" accept=".json,application/json" hidden>
           </div>
         </div>
@@ -101,6 +108,19 @@
             <option value="manual">点击「✦ 润色地道表达」按钮时才触发（推荐：查单词不打扰）</option>
             <option value="auto">输入英文句子后自动触发润色</option>
           </select>
+        </div>
+
+        <div class="field local-status-card">
+          <div class="field-label-row">
+            <label class="field-label" for="gist-token">多端云同步：私有 GitHub Gist Token（可选）</label>
+            <a class="text-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Phrase+Polish+Sync" target="_blank" rel="noopener noreferrer">一键生成仅 gist 权限 Token ↗</a>
+          </div>
+          <input id="gist-token" class="input" type="password" autocomplete="off" placeholder="ghp_...（在公司与家里电脑双向无感同步错题本）">
+          <div class="input-group">
+            <input id="gist-id" class="input" type="text" autocomplete="off" placeholder="Gist ID（留空自动查找或新建私有 Gist）">
+            <button id="gist-sync-now" class="btn" type="button">⇄ 立即云同步</button>
+          </div>
+          <p id="gist-sync-hint" class="field-hint">配置后，每次收藏、复习或删除都会自动双向同步至你的私有 Gist。</p>
         </div>
 
         <div class="form-footer">
