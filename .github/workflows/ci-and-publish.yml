@@ -61,32 +61,6 @@ jobs:
           path: dist/phrase-polish-v*.zip
           if-no-files-found: error
 
-  deploy-pages:
-    name: Deploy Privacy Policy to GitHub Pages
-    needs: verify-and-package
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload docs artifact
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: docs
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-
   publish-chrome-web-store:
     name: Auto-Publish to Chrome Web Store (API v2)
     needs: verify-and-package
