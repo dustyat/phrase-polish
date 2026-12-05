@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Phrase Polish — 职场英语润色 (for Google Translate)
 
-> Last Updated: 2026-12-04
+> Last Updated: 2026-12-05
 
 ## Store Listing
 
@@ -112,7 +112,7 @@ https://dustyat.github.io/phrase-polish/privacy.html
 ## Developer Info
 
 **Publisher Name** [REQUIRED]
-dustyat
+gg
 
 **Contact Email** [REQUIRED]
 dustycn@gmail.com
@@ -129,7 +129,7 @@ https://github.com/dustyat/phrase-polish
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.0.0 | 2026-12-04 | Initial release with Google Translate inline polishing card, dual-engine support (Gemini Cloud + Chrome local model), back-translation check, and local phrasebook with Markdown export. | Draft |
+| 1.0.0 | 2026-12-04 | Initial release with Google Translate inline polishing card, dual-engine support (Gemini Cloud + Chrome local model), back-translation check, and local phrasebook with Markdown export. | Published |
 
 ---
 
