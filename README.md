@@ -1,5 +1,9 @@
 # Phrase Polish — Google Translate 职场英语地道润色插件
 
+[![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-v1.0.0_Published-1a73e8?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/dapenmembcidbbenkeofcgkibpjcgiho)
+
+> **Chrome 应用商店直装链接**：[前往 Chrome Web Store 一键安装 Phrase Polish ↗](https://chromewebstore.google.com/detail/dapenmembcidbbenkeofcgkibpjcgiho)
+
 当你在 `translate.google.com` 粘贴或输入准备发给同事的英文草稿核对中文意思时，**Phrase Polish** 会在翻译框正下方自动生成**「职场英语地道表达润色」**卡片，一步完成**语义核对 + 语法/Chinglish 诊断 + 分场景改写 + 错题沉淀**。
 
 ---

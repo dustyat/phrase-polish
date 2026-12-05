@@ -106,6 +106,9 @@ https://dustyat.github.io/phrase-polish/privacy.html
 
 ## Distribution
 
+**Store Listing URL**: https://chromewebstore.google.com/detail/dapenmembcidbbenkeofcgkibpjcgiho
+**Extension ID**: `dapenmembcidbbenkeofcgkibpjcgiho`
+**Publisher ID**: `18b694af-210c-44c3-8977-140a66e2decc`
 **Visibility**: Public
 **Regions**: All regions
 

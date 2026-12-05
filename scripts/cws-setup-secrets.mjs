@@ -41,8 +41,13 @@ async function main() {
   console.log('   - OAuth 同意屏幕发布状态设为「In production (正式版)」（避免 7 天过期）');
   console.log('   - 创建「Desktop app (桌面应用)」类型的 OAuth Client ID，拿到 Client ID 与 Client Secret\n');
 
-  const publisherId = (await rl.question('请输入 CWS_PUBLISHER_ID (发布商 ID): ')).trim();
-  const extensionId = (await rl.question('请输入 CWS_EXTENSION_ID (32位插件 ID): ')).trim();
+  const DEFAULT_PUB_ID = '18b694af-210c-44c3-8977-140a66e2decc';
+  const DEFAULT_EXT_ID = 'dapenmembcidbbenkeofcgkibpjcgiho';
+
+  const pubAns = (await rl.question(`请输入 CWS_PUBLISHER_ID [回车默认 ${DEFAULT_PUB_ID}]: `)).trim();
+  const extAns = (await rl.question(`请输入 CWS_EXTENSION_ID [回车默认 ${DEFAULT_EXT_ID}]: `)).trim();
+  const publisherId = pubAns || DEFAULT_PUB_ID;
+  const extensionId = extAns || DEFAULT_EXT_ID;
   const clientId = (await rl.question('请输入 Google OAuth CWS_CLIENT_ID: ')).trim();
   const clientSecret = (await rl.question('请输入 Google OAuth CWS_CLIENT_SECRET: ')).trim();
   rl.close();
