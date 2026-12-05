@@ -312,6 +312,26 @@ async function runTests() {
   assert.equal(pbDelete.ok, true);
   assert.equal(pbDelete.data.length, 0);
 
+  // Test Phrasebook JSON Import & Default Manual Trigger Mode
+  const settingsCheck = await sendMessageToSW({ type: 'GET_SETTINGS' });
+  assert.equal(settingsCheck.ok, true);
+  assert.equal(settingsCheck.data.settings.triggerMode, 'manual', 'Default trigger mode must be manual');
+
+  const pbImport = await sendMessageToSW({
+    type: 'IMPORT_PHRASEBOOK',
+    payload: {
+      items: [
+        {
+          originalText: 'please check attachment',
+          polishedText: 'Please find the attached file for your review.',
+          scenario: '正式邮件沟通 (Email)'
+        }
+      ]
+    }
+  });
+  assert.equal(pbImport.ok, true);
+  assert.equal(pbImport.data.length, 1);
+
   // 5. Verify ZIP Packager & Semver helpers for Chrome Web Store release automation
   assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
   assert.equal(compareSemver('1.0.0', '1.0.0'), 0);

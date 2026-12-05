@@ -178,6 +178,34 @@ async function waitForAsyncUpload({ accessToken, publisherId, extensionId }) {
   throw new Error('Timed out waiting for Chrome Web Store async upload processing to finish.');
 }
 
+async function cancelPendingSubmission({ accessToken, publisherId, extensionId }) {
+  const url = `https://chromewebstore.googleapis.com/v2/publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(extensionId)}:cancelSubmission`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({}),
+    signal: AbortSignal.timeout(20000)
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Chrome Web Store cancelSubmission failed (${resp.status}): ${errText}`);
+  }
+
+  // Poll briefly until state leaves PENDING_REVIEW
+  for (let i = 0; i < 8; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const st = await fetchStoreItemStatus({ accessToken, publisherId, extensionId });
+    if (st?.submittedItemRevisionStatus?.state !== 'PENDING_REVIEW') {
+      return st;
+    }
+  }
+  return await fetchStoreItemStatus({ accessToken, publisherId, extensionId });
+}
+
 async function publishStoreItem({ accessToken, publisherId, extensionId }) {
   const url = `https://chromewebstore.googleapis.com/v2/publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(extensionId)}:publish`;
   const resp = await fetch(url, {
@@ -237,15 +265,12 @@ async function main() {
   const accessToken = await fetchAccessToken({ clientId, clientSecret, refreshToken });
 
   console.log('2/4 Checking current Chrome Web Store item status...');
-  const statusData = await fetchStoreItemStatus({ accessToken, publisherId, extensionId });
+  let statusData = await fetchStoreItemStatus({ accessToken, publisherId, extensionId });
   const subState = statusData?.submittedItemRevisionStatus?.state;
 
   if (subState === 'PENDING_REVIEW') {
-    const pendingMsg = '⚠️ 当前插件在 Chrome Web Store 已有版本处于 PENDING_REVIEW（审核中），跳过本次重复提审，待审核完成后再推送或手动触发 Workflow。';
-    console.log(pendingMsg);
-    appendSummary(pendingMsg);
-    writeGitHubOutput('published', 'skipped_pending_review');
-    return;
+    console.log('Detected previous submission in PENDING_REVIEW; cancelling previous pending review to submit latest build...');
+    statusData = await cancelPendingSubmission({ accessToken, publisherId, extensionId });
   }
 
   const remoteVersion = extractHighestRemoteVersion(statusData);

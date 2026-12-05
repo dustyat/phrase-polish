@@ -1,12 +1,16 @@
 /**
- * Phrase Polish — Google Translate Inline Polish Card (Content Script)
+ * Phrase Polish — Google Translate Native-Styled Polish Toolbar & Card (Content Script)
  *
- * - Observes English drafts pasted or typed into Google Translate (`translate.google.com`).
- * - Renders an isolated Shadow DOM card directly below the translation boxes.
- * - Uses pure DOM construction (`createElement`, `textContent`, `replaceChildren`) with zero
- *   `innerHTML` assignments so it works cleanly under Google's strict `TrustedTypes` policy.
- * - Supports 1-click Copy, Fill-back to Google Translate (to verify Chinese meaning + restore
- *   original draft), and Save to Phrasebook ("原句 vs 地道表达" 错题本).
+ * Key UX Principles:
+ * 1. Click-to-Polish by Default: Shows a lightweight, unobtrusive Material action bar
+ *    (`✦ 润色地道表达`) matching Google Translate's native `Text / Images / Documents`
+ *    buttons — never auto-fires on single-word lookups unless the user clicks (or presses Alt+P).
+ * 2. Native Google Translate Typography & Surfaces: Uses Google Sans / Roboto at 14px UI,
+ *    15px Chinese explanations, and 18px spacious English sentences inside 8px `#dadce0` cards.
+ * 3. Built-in Phrasebook & Settings Drawers: View, search, export Markdown, and backup/restore
+ *    JSON phrasebook items right on `translate.google.com`.
+ * 4. Pure DOM Construction (`createElement` + `replaceChildren`, zero `innerHTML`) for strict
+ *    compatibility with Google Translate's `TrustedTypes` CSP.
  */
 
 (() => {
@@ -14,565 +18,596 @@
   globalThis.__PHRASE_POLISH_INITIALIZED__ = true;
 
   const HOST_ID = 'phrase-polish-host';
-  const PASTE_DELAY_MS = 380;
-  const INPUT_DEBOUNCE_MS = 950;
+  const AUTO_DEBOUNCE_MS = 950;
 
   let hostEl = null;
   let shadowRoot = null;
-  let cardBodyEl = null;
+  let toolbarEl = null;
+  let polishTriggerBtn = null;
+  let restoreDraftBtn = null;
+  let phrasebookToggleBtn = null;
+  let settingsToggleBtn = null;
+
   let settingsDrawerEl = null;
-  let statusBadgeEl = null;
-  let engineTagEl = null;
-  let settingsBtnEl = null;
-  let collapseBtnEl = null;
-  let refreshBtnEl = null;
-  let restoreDraftBtnEl = null;
+  let phrasebookDrawerEl = null;
+  let resultCardEl = null;
+  let resultHeaderBadgeEl = null;
+  let resultEngineTagEl = null;
+  let resultBodyEl = null;
 
   let debounceTimer = null;
   let activeRequestId = 0;
+  let currentDraftText = '';
   let lastPolishedText = '';
-  let currentSourceText = '';
   let savedOriginalBeforeFillBack = '';
   let skipNextInputValue = '';
-  let isCollapsed = false;
-  let isSettingsOpen = false;
-  let autoTriggerEnabled = true;
+  let activeDrawer = 'none'; // 'none' | 'settings' | 'phrasebook'
+  let phrasebookCache = [];
+  let pbQuizMode = false;
+  let pbSearchQuery = '';
+  let lastResultData = null;
+
   let cachedSettings = {
     engineMode: 'auto',
     apiKey: '',
     cloudModel: 'gemini-4-hydrogen',
     roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
-    autoTrigger: true
+    triggerMode: 'manual'
   };
-  let lastResultData = null;
 
-  const CARD_STYLES = `
+  const NATIVE_GT_STYLES = `
     :host {
-      --pp-bg-light: #ffffff;
-      --pp-bg-dark: #202124;
-      --pp-surface-light: #f8fafd;
-      --pp-surface-dark: #292a2d;
-      --pp-rec-bg-light: #eef4ff;
-      --pp-rec-bg-dark: #1f2b3e;
-      --pp-border-light: #dadce0;
-      --pp-border-dark: #3c4043;
-      --pp-rec-border-light: #a8c7fa;
-      --pp-rec-border-dark: #4c8df6;
-      --pp-text-light: #1f1f1f;
-      --pp-text-dark: #e8eaed;
-      --pp-muted-light: #5f6368;
-      --pp-muted-dark: #9aa0a6;
-      --pp-brand-light: #1a73e8;
-      --pp-brand-dark: #8ab4f8;
-      --pp-brand-btn-text-light: #ffffff;
-      --pp-brand-btn-text-dark: #062e6f;
-      --pp-ok-bg-light: #e6f4ea;
-      --pp-ok-bg-dark: #1e3a28;
-      --pp-ok-text-light: #137333;
-      --pp-ok-text-dark: #81c995;
-      --pp-warn-bg-light: #fef7e0;
-      --pp-warn-bg-dark: #3b2f13;
-      --pp-warn-text-light: #b06000;
-      --pp-warn-text-dark: #fdd663;
-      --pp-code-bg-light: #f1f3f4;
-      --pp-code-bg-dark: #35363a;
+      --gt-bg-light: #ffffff;
+      --gt-bg-dark: #202124;
+      --gt-subtle-light: #f8f9fa;
+      --gt-subtle-dark: #292a2d;
+      --gt-tonal-bg-light: #e8f0fe;
+      --gt-tonal-bg-dark: #1f3760;
+      --gt-tonal-hover-light: #d2e3fc;
+      --gt-tonal-hover-dark: #28477a;
+      --gt-tonal-fg-light: #1967d2;
+      --gt-tonal-fg-dark: #8ab4f8;
+      --gt-border-light: #dadce0;
+      --gt-border-dark: #3c4043;
+      --gt-rec-border-light: #aecbfa;
+      --gt-rec-border-dark: #4c8df6;
+      --gt-text-primary-light: #202124;
+      --gt-text-primary-dark: #e8eaed;
+      --gt-text-body-light: #3c4043;
+      --gt-text-body-dark: #bdc1c6;
+      --gt-text-muted-light: #5f6368;
+      --gt-text-muted-dark: #9aa0a6;
+      --gt-ok-bg-light: #e6f4ea;
+      --gt-ok-bg-dark: #1e3a28;
+      --gt-ok-fg-light: #137333;
+      --gt-ok-fg-dark: #81c995;
+      --gt-warn-bg-light: #fef7e0;
+      --gt-warn-bg-dark: #3b2f13;
+      --gt-warn-fg-light: #b06000;
+      --gt-warn-fg-dark: #fdd663;
 
-      --pp-bg: var(--pp-bg-light);
-      --pp-surface: var(--pp-surface-light);
-      --pp-rec-bg: var(--pp-rec-bg-light);
-      --pp-border: var(--pp-border-light);
-      --pp-rec-border: var(--pp-rec-border-light);
-      --pp-text: var(--pp-text-light);
-      --pp-muted: var(--pp-muted-light);
-      --pp-brand: var(--pp-brand-light);
-      --pp-brand-btn-text: var(--pp-brand-btn-text-light);
-      --pp-ok-bg: var(--pp-ok-bg-light);
-      --pp-ok-text: var(--pp-ok-text-light);
-      --pp-warn-bg: var(--pp-warn-bg-light);
-      --pp-warn-text: var(--pp-warn-text-light);
-      --pp-code-bg: var(--pp-code-bg-light);
+      --gt-bg: var(--gt-bg-light);
+      --gt-subtle: var(--gt-subtle-light);
+      --gt-tonal-bg: var(--gt-tonal-bg-light);
+      --gt-tonal-hover: var(--gt-tonal-hover-light);
+      --gt-tonal-fg: var(--gt-tonal-fg-light);
+      --gt-border: var(--gt-border-light);
+      --gt-rec-border: var(--gt-rec-border-light);
+      --gt-text-primary: var(--gt-text-primary-light);
+      --gt-text-body: var(--gt-text-body-light);
+      --gt-text-muted: var(--gt-text-muted-light);
+      --gt-ok-bg: var(--gt-ok-bg-light);
+      --gt-ok-fg: var(--gt-ok-fg-light);
+      --gt-warn-bg: var(--gt-warn-bg-light);
+      --gt-warn-fg: var(--gt-warn-fg-light);
 
       color-scheme: light dark;
       display: block;
       width: 100%;
       max-width: 1280px;
-      margin: 12px auto 20px;
-      padding: 0 16px;
+      margin: 10px auto 16px;
       box-sizing: border-box;
-      font-family: "Google Sans", Roboto, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      font-family: "Google Sans", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+      font-size: 14px;
+      color: var(--gt-text-primary);
     }
 
     @media (prefers-color-scheme: dark) {
       :host {
-        --pp-bg: var(--pp-bg-dark);
-        --pp-surface: var(--pp-surface-dark);
-        --pp-rec-bg: var(--pp-rec-bg-dark);
-        --pp-border: var(--pp-border-dark);
-        --pp-rec-border: var(--pp-rec-border-dark);
-        --pp-text: var(--pp-text-dark);
-        --pp-muted: var(--pp-muted-dark);
-        --pp-brand: var(--pp-brand-dark);
-        --pp-brand-btn-text: var(--pp-brand-btn-text-dark);
-        --pp-ok-bg: var(--pp-ok-bg-dark);
-        --pp-ok-text: var(--pp-ok-text-dark);
-        --pp-warn-bg: var(--pp-warn-bg-dark);
-        --pp-warn-text: var(--pp-warn-text-dark);
-        --pp-code-bg: var(--pp-code-bg-dark);
+        --gt-bg: var(--gt-bg-dark);
+        --gt-subtle: var(--gt-subtle-dark);
+        --gt-tonal-bg: var(--gt-tonal-bg-dark);
+        --gt-tonal-hover: var(--gt-tonal-hover-dark);
+        --gt-tonal-fg: var(--gt-tonal-fg-dark);
+        --gt-border: var(--gt-border-dark);
+        --gt-rec-border: var(--gt-rec-border-dark);
+        --gt-text-primary: var(--gt-text-primary-dark);
+        --gt-text-body: var(--gt-text-body-dark);
+        --gt-text-muted: var(--gt-text-muted-dark);
+        --gt-ok-bg: var(--gt-ok-bg-dark);
+        --gt-ok-fg: var(--gt-ok-fg-dark);
+        --gt-warn-bg: var(--gt-warn-bg-dark);
+        --gt-warn-fg: var(--gt-warn-fg-dark);
       }
     }
 
     @supports (color: light-dark(white, black)) {
       :host {
-        --pp-bg: light-dark(var(--pp-bg-light), var(--pp-bg-dark));
-        --pp-surface: light-dark(var(--pp-surface-light), var(--pp-surface-dark));
-        --pp-rec-bg: light-dark(var(--pp-rec-bg-light), var(--pp-rec-bg-dark));
-        --pp-border: light-dark(var(--pp-border-light), var(--pp-border-dark));
-        --pp-rec-border: light-dark(var(--pp-rec-border-light), var(--pp-rec-border-dark));
-        --pp-text: light-dark(var(--pp-text-light), var(--pp-text-dark));
-        --pp-muted: light-dark(var(--pp-muted-light), var(--pp-muted-dark));
-        --pp-brand: light-dark(var(--pp-brand-light), var(--pp-brand-dark));
-        --pp-brand-btn-text: light-dark(var(--pp-brand-btn-text-light), var(--pp-brand-btn-text-dark));
-        --pp-ok-bg: light-dark(var(--pp-ok-bg-light), var(--pp-ok-bg-dark));
-        --pp-ok-text: light-dark(var(--pp-ok-text-light), var(--pp-ok-text-dark));
-        --pp-warn-bg: light-dark(var(--pp-warn-bg-light), var(--pp-warn-bg-dark));
-        --pp-warn-text: light-dark(var(--pp-warn-text-light), var(--pp-warn-text-dark));
-        --pp-code-bg: light-dark(var(--pp-code-bg-light), var(--pp-code-bg-dark));
+        --gt-bg: light-dark(var(--gt-bg-light), var(--gt-bg-dark));
+        --gt-subtle: light-dark(var(--gt-subtle-light), var(--gt-subtle-dark));
+        --gt-tonal-bg: light-dark(var(--gt-tonal-bg-light), var(--gt-tonal-bg-dark));
+        --gt-tonal-hover: light-dark(var(--gt-tonal-hover-light), var(--gt-tonal-hover-dark));
+        --gt-tonal-fg: light-dark(var(--gt-tonal-fg-light), var(--gt-tonal-fg-dark));
+        --gt-border: light-dark(var(--gt-border-light), var(--gt-border-dark));
+        --gt-rec-border: light-dark(var(--gt-rec-border-light), var(--gt-rec-border-dark));
+        --gt-text-primary: light-dark(var(--gt-text-primary-light), var(--gt-text-primary-dark));
+        --gt-text-body: light-dark(var(--gt-text-body-light), var(--gt-text-body-dark));
+        --gt-text-muted: light-dark(var(--gt-text-muted-light), var(--gt-text-muted-dark));
+        --gt-ok-bg: light-dark(var(--gt-ok-bg-light), var(--gt-ok-bg-dark));
+        --gt-ok-fg: light-dark(var(--gt-ok-fg-light), var(--gt-ok-fg-dark));
+        --gt-warn-bg: light-dark(var(--gt-warn-bg-light), var(--gt-warn-bg-dark));
+        --gt-warn-fg: light-dark(var(--gt-warn-fg-light), var(--gt-warn-fg-dark));
       }
     }
 
     :host([data-page-theme="dark"]) {
       color-scheme: dark;
-      --pp-bg: var(--pp-bg-dark);
-      --pp-surface: var(--pp-surface-dark);
-      --pp-rec-bg: var(--pp-rec-bg-dark);
-      --pp-border: var(--pp-border-dark);
-      --pp-rec-border: var(--pp-rec-border-dark);
-      --pp-text: var(--pp-text-dark);
-      --pp-muted: var(--pp-muted-dark);
-      --pp-brand: var(--pp-brand-dark);
-      --pp-brand-btn-text: var(--pp-brand-btn-text-dark);
-      --pp-ok-bg: var(--pp-ok-bg-dark);
-      --pp-ok-text: var(--pp-ok-text-dark);
-      --pp-warn-bg: var(--pp-warn-bg-dark);
-      --pp-warn-text: var(--pp-warn-text-dark);
-      --pp-code-bg: var(--pp-code-bg-dark);
+      --gt-bg: var(--gt-bg-dark);
+      --gt-subtle: var(--gt-subtle-dark);
+      --gt-tonal-bg: var(--gt-tonal-bg-dark);
+      --gt-tonal-hover: var(--gt-tonal-hover-dark);
+      --gt-tonal-fg: var(--gt-tonal-fg-dark);
+      --gt-border: var(--gt-border-dark);
+      --gt-rec-border: var(--gt-rec-border-dark);
+      --gt-text-primary: var(--gt-text-primary-dark);
+      --gt-text-body: var(--gt-text-body-dark);
+      --gt-text-muted: var(--gt-text-muted-dark);
+      --gt-ok-bg: var(--gt-ok-bg-dark);
+      --gt-ok-fg: var(--gt-ok-fg-dark);
+      --gt-warn-bg: var(--gt-warn-bg-dark);
+      --gt-warn-fg: var(--gt-warn-fg-dark);
     }
 
     :host([data-page-theme="light"]) {
       color-scheme: light;
-      --pp-bg: var(--pp-bg-light);
-      --pp-surface: var(--pp-surface-light);
-      --pp-rec-bg: var(--pp-rec-bg-light);
-      --pp-border: var(--pp-border-light);
-      --pp-rec-border: var(--pp-rec-border-light);
-      --pp-text: var(--pp-text-light);
-      --pp-muted: var(--pp-muted-light);
-      --pp-brand: var(--pp-brand-light);
-      --pp-brand-btn-text: var(--pp-brand-btn-text-light);
-      --pp-ok-bg: var(--pp-ok-bg-light);
-      --pp-ok-text: var(--pp-ok-text-light);
-      --pp-warn-bg: var(--pp-warn-bg-light);
-      --pp-warn-text: var(--pp-warn-text-light);
-      --pp-code-bg: var(--pp-code-bg-light);
+      --gt-bg: var(--gt-bg-light);
+      --gt-subtle: var(--gt-subtle-light);
+      --gt-tonal-bg: var(--gt-tonal-bg-light);
+      --gt-tonal-hover: var(--gt-tonal-hover-light);
+      --gt-tonal-fg: var(--gt-tonal-fg-light);
+      --gt-border: var(--gt-border-light);
+      --gt-rec-border: var(--gt-rec-border-light);
+      --gt-text-primary: var(--gt-text-primary-light);
+      --gt-text-body: var(--gt-text-body-light);
+      --gt-text-muted: var(--gt-text-muted-light);
+      --gt-ok-bg: var(--gt-ok-bg-light);
+      --gt-ok-fg: var(--gt-ok-fg-light);
+      --gt-warn-bg: var(--gt-warn-bg-light);
+      --gt-warn-fg: var(--gt-warn-fg-light);
+    }
+
+    :host([data-needs-side-pad="true"]) {
+      padding: 0 16px;
     }
 
     :host([hidden]) {
       display: none !important;
     }
 
-    .pp-card {
-      background: var(--pp-bg);
-      color: var(--pp-text);
-      border: 1px solid var(--pp-border);
-      border-radius: 12px;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-      overflow: hidden;
+    /* Native Google Translate Action Bar (matches top Text/Images/Documents buttons) */
+    .gt-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
     }
 
-    .pp-header {
+    .gt-toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .gt-btn {
+      appearance: none;
+      height: 36px;
+      padding: 0 15px;
+      border-radius: 8px;
+      border: 1px solid var(--gt-border);
+      background: var(--gt-bg);
+      color: var(--gt-tonal-fg);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .gt-btn:hover {
+      background: var(--gt-subtle);
+    }
+
+    .gt-btn.tonal {
+      background: var(--gt-tonal-bg);
+      color: var(--gt-tonal-fg);
+      border-color: transparent;
+    }
+
+    .gt-btn.tonal:hover {
+      background: var(--gt-tonal-hover);
+    }
+
+    .gt-btn.neutral {
+      color: var(--gt-text-body);
+    }
+
+    .gt-btn.saved {
+      background: var(--gt-ok-bg);
+      color: var(--gt-ok-fg);
+      border-color: transparent;
+    }
+
+    .gt-btn.compact {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 13.5px;
+    }
+
+    .gt-btn[hidden] {
+      display: none !important;
+    }
+
+    .gt-kbd {
+      font-size: 12px;
+      font-weight: 400;
+      opacity: 0.78;
+      margin-left: 2px;
+    }
+
+    /* Native Google Translate Card Surface (8px radius, 1px #dadce0 border) */
+    .gt-surface {
+      background: var(--gt-bg);
+      border: 1px solid var(--gt-border);
+      border-radius: 8px;
+      box-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.12);
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+
+    .gt-surface[hidden] {
+      display: none !important;
+    }
+
+    .gt-card-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--pp-border);
-      background: var(--pp-surface);
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--gt-border);
+      background: var(--gt-subtle);
       flex-wrap: wrap;
     }
 
-    .pp-header-left {
+    .gt-card-header-left {
       display: flex;
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
     }
 
-    .pp-title {
-      font-size: 14px;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--pp-text);
-    }
-
-    .pp-sparkle {
-      color: var(--pp-brand);
+    .gt-card-title {
       font-size: 15px;
-    }
-
-    .pp-badge {
-      font-size: 12px;
       font-weight: 500;
-      padding: 2px 8px;
+      color: var(--gt-text-primary);
+    }
+
+    .gt-pill {
+      font-size: 13px;
+      font-weight: 500;
+      padding: 2px 10px;
       border-radius: 999px;
-      background: var(--pp-code-bg);
-      color: var(--pp-muted);
+      background: var(--gt-tonal-bg);
+      color: var(--gt-tonal-fg);
     }
 
-    .pp-badge.ok {
-      background: var(--pp-ok-bg);
-      color: var(--pp-ok-text);
+    .gt-pill.ok {
+      background: var(--gt-ok-bg);
+      color: var(--gt-ok-fg);
     }
 
-    .pp-badge.warn {
-      background: var(--pp-warn-bg);
-      color: var(--pp-warn-text);
+    .gt-pill.warn {
+      background: var(--gt-warn-bg);
+      color: var(--gt-warn-fg);
     }
 
-    .pp-engine-tag {
-      font-size: 11px;
-      color: var(--pp-muted);
-      padding: 2px 7px;
-      border: 1px solid var(--pp-border);
-      border-radius: 6px;
+    .gt-meta-tag {
+      font-size: 13px;
+      color: var(--gt-text-muted);
     }
 
-    .pp-header-actions {
+    .gt-card-body {
+      padding: 20px 24px;
       display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .gt-loading {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 15px;
+      color: var(--gt-text-muted);
+      padding: 8px 0;
+    }
+
+    .gt-spinner {
+      width: 18px;
+      height: 18px;
+      border: 2px solid var(--gt-border);
+      border-top-color: var(--gt-tonal-fg);
+      border-radius: 50%;
+      animation: gt-spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes gt-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .gt-overview {
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--gt-text-body);
+    }
+
+    .gt-section-heading {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--gt-text-muted);
+      margin-bottom: 10px;
+    }
+
+    .gt-issues-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .gt-issue-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--gt-text-body);
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--gt-subtle);
+    }
+
+    .gt-issue-idx {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--gt-tonal-fg);
+      flex-shrink: 0;
+    }
+
+    .gt-code {
+      font-family: Roboto Mono, ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 14px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--gt-bg);
+      border: 1px solid var(--gt-border);
+      color: var(--gt-text-primary);
+      margin-right: 8px;
+    }
+
+    .gt-fix-arrow {
+      margin-left: 8px;
+      color: var(--gt-tonal-fg);
+      font-weight: 500;
+    }
+
+    /* Full-width spacious suggestion rows matching Google Translate reading comfort */
+    .gt-suggestions-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .gt-sug-row {
+      border: 1px solid var(--gt-border);
+      border-radius: 8px;
+      padding: 16px 20px;
+      background: var(--gt-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .gt-sug-row.recommended {
+      border-color: var(--gt-rec-border);
+      background: var(--gt-subtle);
+    }
+
+    .gt-sug-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .gt-sug-scenario {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--gt-text-muted);
+      display: inline-flex;
       align-items: center;
       gap: 8px;
     }
 
-    .pp-btn {
-      appearance: none;
-      border: 1px solid var(--pp-border);
-      background: var(--pp-bg);
-      color: var(--pp-text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      display: inline-flex;
+    .gt-sug-english {
+      font-size: 18px;
+      font-weight: 400;
+      line-height: 1.5;
+      color: var(--gt-text-primary);
+      letter-spacing: 0.005em;
+      word-break: break-word;
+      padding: 2px 0;
+    }
+
+    .gt-sug-nuance {
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--gt-text-muted);
+    }
+
+    .gt-sug-actions {
+      display: flex;
       align-items: center;
-      gap: 4px;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 4px;
     }
 
-    .pp-btn:hover {
-      background: var(--pp-code-bg);
+    .gt-tip {
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--gt-text-body);
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: var(--gt-subtle);
+      border-left: 3px solid var(--gt-tonal-fg);
     }
 
-    .pp-btn.primary {
-      background: var(--pp-brand);
-      color: var(--pp-brand-btn-text);
-      border-color: var(--pp-brand);
-    }
-
-    .pp-btn.primary:hover {
-      opacity: 0.92;
-    }
-
-    .pp-btn.saved {
-      background: var(--pp-warn-bg);
-      color: var(--pp-warn-text);
-      border-color: var(--pp-warn-text);
-    }
-
-    .pp-btn[hidden] {
-      display: none !important;
-    }
-
-    .pp-body {
-      padding: 16px;
+    /* Settings & Phrasebook Drawers */
+    .gt-drawer-body {
+      padding: 18px 24px;
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
 
-    .pp-body[hidden] {
-      display: none !important;
+    .gt-form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
     }
 
-    .pp-loading {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      color: var(--pp-muted);
-      font-size: 13px;
-      padding: 6px 0;
-    }
-
-    .pp-spinner {
-      width: 16px;
-      height: 16px;
-      border: 2px solid var(--pp-border);
-      border-top-color: var(--pp-brand);
-      border-radius: 50%;
-      animation: pp-spin 0.8s linear infinite;
-      flex-shrink: 0;
-    }
-
-    @keyframes pp-spin {
-      to { transform: rotate(360deg); }
-    }
-
-    .pp-notice {
-      font-size: 12px;
-      padding: 8px 12px;
-      border-radius: 8px;
-      background: var(--pp-warn-bg);
-      color: var(--pp-warn-text);
-      line-height: 1.5;
-    }
-
-    .pp-overview {
-      font-size: 13.5px;
-      line-height: 1.6;
-      color: var(--pp-text);
-    }
-
-    .pp-section-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--pp-muted);
-      margin-bottom: 6px;
-      letter-spacing: 0.02em;
-    }
-
-    .pp-issues-list {
+    .gt-field {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      margin: 0;
-      padding: 0;
-      list-style: none;
+      gap: 6px;
     }
 
-    .pp-issue-item {
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      font-size: 13px;
-      line-height: 1.55;
-      padding: 8px 12px;
-      border-radius: 8px;
-      background: var(--pp-surface);
-      border: 1px solid var(--pp-border);
-    }
-
-    .pp-issue-num {
-      font-size: 11px;
-      font-weight: 700;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      background: var(--pp-warn-bg);
-      color: var(--pp-warn-text);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      margin-top: 2px;
-    }
-
-    .pp-code-chip {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: var(--pp-code-bg);
-      color: var(--pp-text);
-      margin-right: 6px;
-    }
-
-    .pp-fix-point {
-      display: inline-block;
-      margin-left: 6px;
+    .gt-label {
+      font-size: 14px;
       font-weight: 500;
-      color: var(--pp-brand);
-    }
-
-    .pp-suggestions-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-      gap: 12px;
-    }
-
-    .pp-sug-card {
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--pp-border);
-      background: var(--pp-surface);
-    }
-
-    .pp-sug-card.recommended {
-      background: var(--pp-rec-bg);
-      border-color: var(--pp-rec-border);
-    }
-
-    .pp-sug-top {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .pp-sug-header {
+      color: var(--gt-text-body);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 8px;
     }
 
-    .pp-sug-scenario {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--pp-muted);
-    }
-
-    .pp-rec-pill {
-      font-size: 11px;
-      font-weight: 600;
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: var(--pp-brand);
-      color: var(--pp-brand-btn-text);
-    }
-
-    .pp-sug-english {
-      font-size: 14.5px;
-      font-weight: 600;
-      line-height: 1.45;
-      color: var(--pp-text);
-      word-break: break-word;
-    }
-
-    .pp-sug-nuance {
-      font-size: 12.5px;
-      line-height: 1.5;
-      color: var(--pp-muted);
-    }
-
-    .pp-sug-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      padding-top: 4px;
-    }
-
-    .pp-tip-box {
-      font-size: 12.5px;
-      line-height: 1.55;
-      padding: 10px 12px;
+    .gt-input,
+    .gt-select {
+      height: 38px;
+      padding: 0 12px;
+      font-family: inherit;
+      font-size: 14px;
+      color: var(--gt-text-primary);
+      background: var(--gt-bg);
+      border: 1px solid var(--gt-border);
       border-radius: 8px;
-      background: var(--pp-surface);
-      border-left: 3px solid var(--pp-brand);
-      color: var(--pp-text);
-    }
-
-    .pp-onboarding {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 4px 0;
-    }
-
-    .pp-onboarding-row {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-
-    .pp-input {
       flex: 1;
-      min-width: 240px;
-      padding: 7px 10px;
-      font-size: 13px;
-      border: 1px solid var(--pp-border);
-      border-radius: 6px;
-      background: var(--pp-bg);
-      color: var(--pp-text);
-      font-family: inherit;
+      min-width: 200px;
     }
 
-    .pp-select {
-      padding: 7px 10px;
-      font-size: 13px;
-      border: 1px solid var(--pp-border);
-      border-radius: 6px;
-      background: var(--pp-bg);
-      color: var(--pp-text);
-      font-family: inherit;
-    }
-
-    .pp-settings-drawer {
-      padding: 14px 16px;
-      border-bottom: 1px solid var(--pp-border);
-      background: var(--pp-surface);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .pp-settings-drawer[hidden] {
-      display: none !important;
-    }
-
-    .pp-settings-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 10px;
-    }
-
-    .pp-field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .pp-field-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--pp-text);
+    .gt-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
-    .pp-link {
-      color: var(--pp-brand);
+    .gt-link {
+      color: var(--gt-tonal-fg);
       text-decoration: none;
       font-weight: 500;
     }
 
-    .pp-link:hover {
+    .gt-link:hover {
       text-decoration: underline;
+    }
+
+    .gt-notice {
+      font-size: 14px;
+      line-height: 1.6;
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: var(--gt-warn-bg);
+      color: var(--gt-warn-fg);
+    }
+
+    /* Inline Phrasebook Items */
+    .gt-pb-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 420px;
+      overflow-y: auto;
+    }
+
+    .gt-pb-item {
+      border: 1px solid var(--gt-border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      background: var(--gt-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .gt-pb-orig {
+      font-size: 14.5px;
+      color: var(--gt-text-muted);
+    }
+
+    .gt-pb-good {
+      font-size: 16.5px;
+      font-weight: 500;
+      color: var(--gt-text-primary);
+      transition: filter 0.18s ease;
+    }
+
+    .gt-pb-good.masked {
+      filter: blur(6px);
+      cursor: pointer;
+      user-select: none;
     }
   `;
 
   function createEl(tag, className, text) {
-    const el = document.createElement(tag);
-    if (className) el.className = className;
-    if (typeof text === 'string') el.textContent = text;
-    return el;
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (typeof text === 'string') node.textContent = text;
+    return node;
   }
 
   function detectGoogleTranslateTheme() {
@@ -580,14 +615,11 @@
       const bg = getComputedStyle(document.body).backgroundColor;
       const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (match) {
-        const r = Number(match[1]);
-        const g = Number(match[2]);
-        const b = Number(match[3]);
-        const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const luminance = (0.299 * Number(match[1]) + 0.587 * Number(match[2]) + 0.114 * Number(match[3])) / 255;
         return luminance < 0.45 ? 'dark' : 'light';
       }
     } catch {
-      // Ignore style read issues
+      // Ignore
     }
     return '';
   }
@@ -605,12 +637,9 @@
   function findSourceTextarea() {
     const preferred = document.querySelector('textarea[jsname="BJE2fc"]');
     if (preferred) return preferred;
-
     const candidates = document.querySelectorAll('c-wiz textarea, main textarea, textarea[aria-label]');
     for (const ta of candidates) {
-      if (ta.offsetParent !== null || ta.clientHeight > 0) {
-        return ta;
-      }
+      if (ta.offsetParent !== null || ta.clientHeight > 0) return ta;
     }
     return null;
   }
@@ -624,13 +653,8 @@
     }
   }
 
-  /**
-   * Finds the two-column translation panel wrapper so the card mounts cleanly right underneath
-   * both the source English box and the translated Chinese box.
-   */
   function findMountAnchor(textarea) {
     if (!textarea) return null;
-
     const viewportWidth = Math.max(document.documentElement.clientWidth, 600);
     let node = textarea.parentElement;
     let bestRow = null;
@@ -644,7 +668,9 @@
     }
 
     if (bestRow && bestRow.parentElement) {
-      return { parent: bestRow.parentElement, after: bestRow };
+      const parentStyle = getComputedStyle(bestRow.parentElement);
+      const hasParentPad = parseFloat(parentStyle.paddingLeft || '0') >= 12;
+      return { parent: bestRow.parentElement, after: bestRow, needsSidePad: !hasParentPad };
     }
 
     let fallback = textarea.parentElement;
@@ -652,12 +678,32 @@
       fallback = fallback.parentElement;
     }
     if (fallback && fallback.parentElement) {
-      return { parent: fallback.parentElement, after: fallback };
+      return { parent: fallback.parentElement, after: fallback, needsSidePad: true };
     }
     return null;
   }
 
-  function ensureCardMounted() {
+  function isChineseDominant(text) {
+    const cjk = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+    const latin = (text.match(/[A-Za-z]/g) || []).length;
+    return cjk >= 2 && cjk > latin * 0.5;
+  }
+
+  function getCurrentInputText() {
+    const textarea = findSourceTextarea();
+    if (textarea && typeof textarea.value === 'string') {
+      return textarea.value.trim();
+    }
+    try {
+      const urlText = new URL(location.href).searchParams.get('text');
+      if (urlText) return urlText.trim();
+    } catch {
+      // Ignore
+    }
+    return '';
+  }
+
+  function ensureMounted() {
     const textarea = findSourceTextarea();
     const anchor = findMountAnchor(textarea);
 
@@ -667,142 +713,468 @@
       hostEl.hidden = true;
 
       shadowRoot = hostEl.attachShadow({ mode: 'open' });
-      const styleEl = createEl('style', '', CARD_STYLES);
+      const styleEl = createEl('style', '', NATIVE_GT_STYLES);
 
-      const cardEl = createEl('section', 'pp-card');
-      const headerEl = createEl('header', 'pp-header');
-      const headerLeft = createEl('div', 'pp-header-left');
+      // 1. Native Action Toolbar
+      toolbarEl = createEl('div', 'gt-toolbar');
+      const leftBtns = createEl('div', 'gt-toolbar-group');
+      const rightBtns = createEl('div', 'gt-toolbar-group');
 
-      const titleEl = createEl('span', 'pp-title');
-      const sparkleEl = createEl('span', 'pp-sparkle', '✦');
-      const titleTextEl = createEl('span', '', '职场英语地道表达润色');
-      titleEl.append(sparkleEl, titleTextEl);
+      polishTriggerBtn = createEl('button', 'gt-btn tonal');
+      polishTriggerBtn.type = 'button';
+      updatePolishButtonLabel('');
+      polishTriggerBtn.addEventListener('click', () => {
+        const text = savedOriginalBeforeFillBack || getCurrentInputText();
+        if (text) {
+          triggerPolish(text, true);
+        }
+      });
 
-      statusBadgeEl = createEl('span', 'pp-badge', '准备就绪');
-      engineTagEl = createEl('span', 'pp-engine-tag', '双引擎');
-      headerLeft.append(titleEl, statusBadgeEl, engineTagEl);
-
-      const headerActions = createEl('div', 'pp-header-actions');
-
-      restoreDraftBtnEl = createEl('button', 'pp-btn', '↩ 恢复我的原句');
-      restoreDraftBtnEl.type = 'button';
-      restoreDraftBtnEl.hidden = true;
-      restoreDraftBtnEl.addEventListener('click', () => {
+      restoreDraftBtn = createEl('button', 'gt-btn neutral', '↩ 恢复我的原句');
+      restoreDraftBtn.type = 'button';
+      restoreDraftBtn.hidden = true;
+      restoreDraftBtn.addEventListener('click', () => {
         if (savedOriginalBeforeFillBack) {
           fillTextIntoGoogleTranslate(savedOriginalBeforeFillBack, true);
           savedOriginalBeforeFillBack = '';
-          restoreDraftBtnEl.hidden = true;
+          restoreDraftBtn.hidden = true;
         }
       });
 
-      refreshBtnEl = createEl('button', 'pp-btn', '↻ 重新润色');
-      refreshBtnEl.type = 'button';
-      refreshBtnEl.addEventListener('click', () => {
-        const textToPolish = savedOriginalBeforeFillBack || getCurrentInputText();
-        if (textToPolish) {
-          triggerPolish(textToPolish, true);
-        }
+      leftBtns.append(polishTriggerBtn, restoreDraftBtn);
+
+      phrasebookToggleBtn = createEl('button', 'gt-btn neutral', `错题本 (${phrasebookCache.length})`);
+      phrasebookToggleBtn.type = 'button';
+      phrasebookToggleBtn.addEventListener('click', () => {
+        toggleDrawer('phrasebook');
       });
 
-      settingsBtnEl = createEl(
-        'button',
-        cachedSettings.apiKey ? 'pp-btn' : 'pp-btn primary',
-        cachedSettings.apiKey ? '⚙ 引擎设置' : '⚙ 设置 API Key'
-      );
-      settingsBtnEl.type = 'button';
-      settingsBtnEl.addEventListener('click', () => {
-        toggleSettingsDrawer();
+      settingsToggleBtn = createEl('button', 'gt-btn neutral');
+      settingsToggleBtn.type = 'button';
+      updateSettingsButtonAppearance();
+      settingsToggleBtn.addEventListener('click', () => {
+        toggleDrawer('settings');
       });
 
-      collapseBtnEl = createEl('button', 'pp-btn', '收起 ▴');
-      collapseBtnEl.type = 'button';
-      collapseBtnEl.addEventListener('click', () => {
-        isCollapsed = !isCollapsed;
-        cardBodyEl.hidden = isCollapsed;
-        if (isCollapsed && settingsDrawerEl) {
-          settingsDrawerEl.hidden = true;
-          isSettingsOpen = false;
-        }
-        collapseBtnEl.textContent = isCollapsed ? '展开 ▾' : '收起 ▴';
-      });
+      rightBtns.append(phrasebookToggleBtn, settingsToggleBtn);
+      toolbarEl.append(leftBtns, rightBtns);
 
-      headerActions.append(restoreDraftBtnEl, settingsBtnEl, refreshBtnEl, collapseBtnEl);
-      headerEl.append(headerLeft, headerActions);
-
-      settingsDrawerEl = createEl('div', 'pp-settings-drawer');
+      // 2. Settings Drawer
+      settingsDrawerEl = createEl('section', 'gt-surface');
       settingsDrawerEl.hidden = true;
 
-      cardBodyEl = createEl('div', 'pp-body');
-      cardEl.append(headerEl, settingsDrawerEl, cardBodyEl);
-      shadowRoot.append(styleEl, cardEl);
-      rebuildSettingsDrawer();
+      // 3. Phrasebook Drawer
+      phrasebookDrawerEl = createEl('section', 'gt-surface');
+      phrasebookDrawerEl.hidden = true;
+
+      // 4. Polish Result Card (hidden until user clicks button!)
+      resultCardEl = createEl('section', 'gt-surface');
+      resultCardEl.hidden = true;
+
+      const cardHeader = createEl('header', 'gt-card-header');
+      const cardHeaderLeft = createEl('div', 'gt-card-header-left');
+      const cardTitle = createEl('span', 'gt-card-title', '✦ 地道职场表达建议');
+      resultHeaderBadgeEl = createEl('span', 'gt-pill', '分析中');
+      resultEngineTagEl = createEl('span', 'gt-meta-tag', '');
+      cardHeaderLeft.append(cardTitle, resultHeaderBadgeEl, resultEngineTagEl);
+
+      const cardHeaderRight = createEl('div', 'gt-toolbar-group');
+      const rerunBtn = createEl('button', 'gt-btn neutral compact', '重新生成');
+      rerunBtn.type = 'button';
+      rerunBtn.addEventListener('click', () => {
+        const text = savedOriginalBeforeFillBack || getCurrentInputText();
+        if (text) triggerPolish(text, true);
+      });
+
+      const hideCardBtn = createEl('button', 'gt-btn neutral compact', '收起');
+      hideCardBtn.type = 'button';
+      hideCardBtn.addEventListener('click', () => {
+        resultCardEl.hidden = true;
+      });
+      cardHeaderRight.append(rerunBtn, hideCardBtn);
+      cardHeader.append(cardHeaderLeft, cardHeaderRight);
+
+      resultBodyEl = createEl('div', 'gt-card-body');
+      resultCardEl.append(cardHeader, resultBodyEl);
+
+      shadowRoot.append(styleEl, toolbarEl, settingsDrawerEl, phrasebookDrawerEl, resultCardEl);
     }
 
-    if (anchor && hostEl.parentElement !== anchor.parent) {
-      anchor.after.insertAdjacentElement('afterend', hostEl);
+    if (anchor) {
+      hostEl.setAttribute('data-needs-side-pad', String(Boolean(anchor.needsSidePad)));
+      if (hostEl.parentElement !== anchor.parent) {
+        anchor.after.insertAdjacentElement('afterend', hostEl);
+      }
     } else if (!hostEl.isConnected && document.body) {
+      hostEl.setAttribute('data-needs-side-pad', 'true');
       document.body.appendChild(hostEl);
     }
 
     syncThemeAttribute();
   }
 
-  /**
-   * Determines whether the text in Google Translate is an English sentence/phrase draft.
-   */
-  function isEnglishDraft(rawText) {
-    const text = String(rawText || '').trim();
-    if (text.length < 4) return false;
+  function updatePolishButtonLabel(text) {
+    if (!polishTriggerBtn) return;
+    const isZh = isChineseDominant(text);
+    const labelText = isZh ? '✦ 生成地道职场英文' : '✦ 润色地道表达';
+    const mainSpan = createEl('span', '', labelText);
+    const kbdSpan = createEl('span', 'gt-kbd', '(Alt+P)');
+    polishTriggerBtn.replaceChildren(mainSpan, kbdSpan);
+  }
 
-    const latinLetters = (text.match(/[A-Za-z]/g) || []).length;
-    const cjkChars = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+  function updateSettingsButtonAppearance() {
+    if (!settingsToggleBtn) return;
+    const hasKey = Boolean(cachedSettings.apiKey && cachedSettings.apiKey.trim());
+    settingsToggleBtn.className = hasKey ? 'gt-btn neutral' : 'gt-btn tonal';
+    settingsToggleBtn.textContent = hasKey ? '设置' : '设置 API Key';
+  }
 
-    if (latinLetters < 3) return false;
-    if (cjkChars > latinLetters * 0.4) return false;
+  function updatePhrasebookCountButton() {
+    if (!phrasebookToggleBtn) return;
+    phrasebookToggleBtn.textContent = `错题本 (${phrasebookCache.length})`;
+  }
 
+  function toggleDrawer(which) {
+    ensureMounted();
+    if (activeDrawer === which) {
+      activeDrawer = 'none';
+      settingsDrawerEl.hidden = true;
+      phrasebookDrawerEl.hidden = true;
+      return;
+    }
+
+    activeDrawer = which;
+    if (which === 'settings') {
+      phrasebookDrawerEl.hidden = true;
+      renderSettingsDrawer();
+      settingsDrawerEl.hidden = false;
+    } else if (which === 'phrasebook') {
+      settingsDrawerEl.hidden = true;
+      renderPhrasebookDrawer();
+      phrasebookDrawerEl.hidden = false;
+    }
+  }
+
+  async function persistSettings(partial) {
+    const next = { ...cachedSettings, ...partial };
+    cachedSettings = next;
+    updateSettingsButtonAppearance();
+    await chrome.storage.local.set({ settings: next });
     try {
-      const sl = new URL(location.href).searchParams.get('sl');
-      if (sl && sl !== 'en' && sl !== 'auto' && cjkChars > 0) {
-        return false;
+      await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', payload: next });
+    } catch {
+      // Direct storage write already persisted settings
+    }
+  }
+
+  function renderSettingsDrawer() {
+    const header = createEl('header', 'gt-card-header');
+    header.append(
+      createEl('span', 'gt-card-title', '引擎与职场语境设置'),
+      (() => {
+        const closeBtn = createEl('button', 'gt-btn neutral compact', '关闭');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', () => toggleDrawer('settings'));
+        return closeBtn;
+      })()
+    );
+
+    const body = createEl('div', 'gt-drawer-body');
+    const grid = createEl('div', 'gt-form-grid');
+
+    // API Key field
+    const keyField = createEl('div', 'gt-field');
+    const keyLabel = createEl('div', 'gt-label');
+    keyLabel.appendChild(createEl('span', '', 'Google AI Studio API Key'));
+    const keyLink = createEl('a', 'gt-link', '免费申请 Key ↗');
+    keyLink.href = 'https://aistudio.google.com/apikey';
+    keyLink.target = '_blank';
+    keyLink.rel = 'noopener noreferrer';
+    keyLabel.appendChild(keyLink);
+
+    const keyRow = createEl('div', 'gt-row');
+    const keyInput = createEl('input', 'gt-input');
+    keyInput.type = 'password';
+    keyInput.placeholder = '粘贴 AIza... 开头的 API Key（仅保存在本地浏览器）';
+    keyInput.value = cachedSettings.apiKey || '';
+
+    const showBtn = createEl('button', 'gt-btn neutral', '显示');
+    showBtn.type = 'button';
+    showBtn.addEventListener('click', () => {
+      const hidden = keyInput.type === 'password';
+      keyInput.type = hidden ? 'text' : 'password';
+      showBtn.textContent = hidden ? '隐藏' : '显示';
+    });
+    keyRow.append(keyInput, showBtn);
+    keyField.append(keyLabel, keyRow);
+
+    // Model + Trigger Mode
+    const modelField = createEl('div', 'gt-field');
+    modelField.appendChild(createEl('div', 'gt-label', 'Gemini 云端模型'));
+    const modelSelect = createEl('select', 'gt-select');
+    for (const opt of [
+      { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（推荐：与 Chrome 侧边栏同款）' },
+      { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（极速响应，最省配额）' },
+      { value: 'gemini-4-argon', label: 'Gemini 4 Argon（深度推理，适合长邮件）' }
+    ]) {
+      const o = createEl('option', '', opt.label);
+      o.value = opt.value;
+      o.selected = (cachedSettings.cloudModel || 'gemini-4-hydrogen') === opt.value;
+      modelSelect.appendChild(o);
+    }
+    modelField.appendChild(modelSelect);
+
+    grid.append(keyField, modelField);
+
+    // Role Context + Trigger Mode row
+    const ctxField = createEl('div', 'gt-field');
+    ctxField.appendChild(createEl('div', 'gt-label', '我的职场/专业背景语境（帮助 AI 准确识别行业缩写，如 MAT2、NG、QA 等）'));
+    const ctxInput = createEl('input', 'gt-input');
+    ctxInput.type = 'text';
+    ctxInput.value = cachedSettings.roleContext || '';
+    ctxInput.placeholder = '例如：硬件制造/QA测试工程师，常通过 Teams 和邮件与欧美同事沟通测试与重测问题';
+    ctxField.appendChild(ctxInput);
+
+    const modeField = createEl('div', 'gt-field');
+    modeField.appendChild(createEl('div', 'gt-label', '触发方式'));
+    const modeSelect = createEl('select', 'gt-select');
+    for (const opt of [
+      { value: 'manual', label: '点击「✦ 润色地道表达」按钮时才触发（推荐：查单词不打扰）' },
+      { value: 'auto', label: '输入英文句子后自动触发润色' }
+    ]) {
+      const o = createEl('option', '', opt.label);
+      o.value = opt.value;
+      o.selected = (cachedSettings.triggerMode || 'manual') === opt.value;
+      modeSelect.appendChild(o);
+    }
+    modeField.appendChild(modeSelect);
+
+    const footer = createEl('div', 'gt-row');
+    const saveBtn = createEl('button', 'gt-btn tonal', '保存设置');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      await persistSettings({
+        apiKey: keyInput.value.trim(),
+        cloudModel: modelSelect.value,
+        roleContext: ctxInput.value.trim(),
+        triggerMode: modeSelect.value
+      });
+      saveBtn.disabled = false;
+      toggleDrawer('settings');
+      const text = savedOriginalBeforeFillBack || getCurrentInputText();
+      if (text && keyInput.value.trim() && !resultCardEl.hidden) {
+        triggerPolish(text, true);
       }
-    } catch {
-      // Ignore URL parse error
-    }
+    });
+    footer.appendChild(saveBtn);
 
-    // Either at least two words or a single word >= 5 chars with punctuation
-    const wordCount = text.split(/\s+/).filter((w) => /[A-Za-z]/.test(w)).length;
-    return wordCount >= 2 || text.length >= 8;
+    body.append(grid, ctxField, modeField, footer);
+    settingsDrawerEl.replaceChildren(header, body);
   }
 
-  function getCurrentInputText() {
-    const textarea = findSourceTextarea();
-    if (textarea && typeof textarea.value === 'string' && textarea.value.trim()) {
-      return textarea.value.trim();
-    }
-    try {
-      const urlText = new URL(location.href).searchParams.get('text');
-      if (urlText && urlText.trim()) return urlText.trim();
-    } catch {
-      // Ignore
-    }
-    return '';
+  function renderPhrasebookDrawer() {
+    const header = createEl('header', 'gt-card-header');
+    const left = createEl('div', 'gt-card-header-left');
+    left.append(
+      createEl('span', 'gt-card-title', `地道表达错题收藏本 (${phrasebookCache.length})`),
+      createEl('span', 'gt-meta-tag', '保存在当前浏览器本地存储 · 支持导出备份')
+    );
+
+    const right = createEl('div', 'gt-toolbar-group');
+    const exportMdBtn = createEl('button', 'gt-btn neutral compact', '导出 Markdown');
+    exportMdBtn.type = 'button';
+    exportMdBtn.addEventListener('click', () => downloadPhrasebookFile('md'));
+
+    const exportJsonBtn = createEl('button', 'gt-btn neutral compact', '备份 JSON');
+    exportJsonBtn.type = 'button';
+    exportJsonBtn.addEventListener('click', () => downloadPhrasebookFile('json'));
+
+    const importJsonBtn = createEl('button', 'gt-btn neutral compact', '导入恢复');
+    importJsonBtn.type = 'button';
+    const hiddenFileInput = document.createElement('input');
+    hiddenFileInput.type = 'file';
+    hiddenFileInput.accept = '.json,application/json';
+    hiddenFileInput.hidden = true;
+    hiddenFileInput.addEventListener('change', async () => {
+      const file = hiddenFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const items = Array.isArray(parsed) ? parsed : parsed?.items;
+        const res = await chrome.runtime.sendMessage({ type: 'IMPORT_PHRASEBOOK', payload: { items } });
+        if (res?.ok && Array.isArray(res.data)) {
+          phrasebookCache = res.data;
+          updatePhrasebookCountButton();
+          renderPhrasebookDrawer();
+        }
+      } catch {
+        // Ignore invalid JSON file
+      }
+    });
+    importJsonBtn.addEventListener('click', () => hiddenFileInput.click());
+
+    const closeBtn = createEl('button', 'gt-btn neutral compact', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => toggleDrawer('phrasebook'));
+
+    right.append(exportMdBtn, exportJsonBtn, importJsonBtn, hiddenFileInput, closeBtn);
+    header.append(left, right);
+
+    const body = createEl('div', 'gt-drawer-body');
+    const controlsRow = createEl('div', 'gt-row');
+    const searchInput = createEl('input', 'gt-input');
+    searchInput.type = 'search';
+    searchInput.placeholder = '搜索原句、地道表达或关键词（如 retest、NG）…';
+    searchInput.value = pbSearchQuery;
+
+    const quizBtn = createEl('button', pbQuizMode ? 'gt-btn tonal' : 'gt-btn neutral', pbQuizMode ? '✓ 遮挡自测中（点击地道句揭晓）' : '开启遮挡自测');
+    quizBtn.type = 'button';
+    quizBtn.addEventListener('click', () => {
+      pbQuizMode = !pbQuizMode;
+      renderPhrasebookDrawer();
+    });
+
+    controlsRow.append(searchInput, quizBtn);
+
+    const listEl = createEl('div', 'gt-pb-list');
+    const renderItems = () => {
+      const q = searchInput.value.trim().toLowerCase();
+      pbSearchQuery = searchInput.value;
+      const filtered = q
+        ? phrasebookCache.filter((item) =>
+            [item.originalText, item.polishedText, item.scenario, item.proTip, ...(item.issuesSummary || [])]
+              .join(' ')
+              .toLowerCase()
+              .includes(q)
+          )
+        : phrasebookCache;
+
+      if (filtered.length === 0) {
+        listEl.replaceChildren(
+          createEl(
+            'div',
+            'gt-sug-nuance',
+            phrasebookCache.length === 0
+              ? '暂无收藏记录。润色句子后点击任意改写方案下的「记入错题本」，即可在这里随时查阅、自测或导出备份。'
+              : '未找到匹配的收藏记录。'
+          )
+        );
+        return;
+      }
+
+      const nodes = filtered.map((item) => {
+        const card = createEl('div', 'gt-pb-item');
+        const top = createEl('div', 'gt-sug-top');
+        top.append(
+          createEl('span', 'gt-sug-scenario', item.scenario || '地道表达'),
+          createEl('span', 'gt-meta-tag', `${(item.createdAt || '').slice(0, 10)} · 已复习 ${item.reviewCount || 0} 次`)
+        );
+
+        const orig = createEl('div', 'gt-pb-orig', `原句：${item.originalText}`);
+        const good = createEl('div', pbQuizMode ? 'gt-pb-good masked' : 'gt-pb-good', `地道：${item.polishedText}`);
+        if (pbQuizMode) {
+          good.title = '点击揭晓地道表达';
+          good.addEventListener('click', () => good.classList.toggle('masked'));
+        }
+
+        card.append(top, orig, good);
+        if (item.proTip) {
+          card.appendChild(createEl('div', 'gt-sug-nuance', `💡 ${item.proTip}`));
+        }
+
+        const act = createEl('div', 'gt-sug-actions');
+        const cpBtn = createEl('button', 'gt-btn tonal compact', '复制');
+        cpBtn.type = 'button';
+        cpBtn.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(item.polishedText);
+          cpBtn.textContent = '已复制';
+          setTimeout(() => { cpBtn.textContent = '复制'; }, 1300);
+        });
+
+        const revBtn = createEl('button', 'gt-btn neutral compact', '打卡复习 +1');
+        revBtn.type = 'button';
+        revBtn.addEventListener('click', async () => {
+          const res = await chrome.runtime.sendMessage({ type: 'UPDATE_PHRASEBOOK_REVIEW', payload: { id: item.id } });
+          if (res?.ok && Array.isArray(res.data)) {
+            phrasebookCache = res.data;
+            renderItems();
+          }
+        });
+
+        const delBtn = createEl('button', 'gt-btn neutral compact', '删除');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
+          const res = await chrome.runtime.sendMessage({ type: 'DELETE_PHRASEBOOK_ITEM', payload: { id: item.id } });
+          if (res?.ok && Array.isArray(res.data)) {
+            phrasebookCache = res.data;
+            updatePhrasebookCountButton();
+            renderItems();
+          }
+        });
+
+        act.append(cpBtn, revBtn, delBtn);
+        card.appendChild(act);
+        return card;
+      });
+      listEl.replaceChildren(...nodes);
+    };
+
+    searchInput.addEventListener('input', renderItems);
+    renderItems();
+
+    body.append(controlsRow, listEl);
+    phrasebookDrawerEl.replaceChildren(header, body);
   }
 
-  /**
-   * Fills a sentence back into Google Translate's source textarea so Google Translate
-   * immediately shows the Chinese back-translation on the right!
-   */
+  function downloadPhrasebookFile(format) {
+    if (phrasebookCache.length === 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    let content = '';
+    let mime = 'text/plain;charset=utf-8';
+    let ext = 'txt';
+
+    if (format === 'json') {
+      content = JSON.stringify({ exportedAt: new Date().toISOString(), items: phrasebookCache }, null, 2);
+      mime = 'application/json;charset=utf-8';
+      ext = 'json';
+    } else {
+      const lines = [`# 职场英语地道表达错题本 (${today})`, ''];
+      phrasebookCache.forEach((item, idx) => {
+        lines.push(`## ${idx + 1}. [${item.scenario || '职场沟通'}] (${(item.createdAt || '').slice(0, 10)})`);
+        lines.push(`- **我的原句**：\`${item.originalText}\``);
+        lines.push(`- **地道表达**：**${item.polishedText}**`);
+        if (item.chineseNuance) lines.push(`- **语感说明**：${item.chineseNuance}`);
+        if (item.proTip) lines.push(`- **规律总结**：${item.proTip}`);
+        lines.push('');
+      });
+      content = lines.join('\n');
+      mime = 'text/markdown;charset=utf-8';
+      ext = 'md';
+    }
+
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `phrase-polish-phrasebook-${today}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   function fillTextIntoGoogleTranslate(newText, isRestoringOriginal = false) {
     const textarea = findSourceTextarea();
     if (!textarea) return;
 
     if (!isRestoringOriginal && !savedOriginalBeforeFillBack && lastResultData?.originalText) {
       savedOriginalBeforeFillBack = lastResultData.originalText;
-      if (restoreDraftBtnEl) restoreDraftBtnEl.hidden = false;
+      if (restoreDraftBtn) restoreDraftBtn.hidden = false;
     }
 
     skipNextInputValue = newText.trim();
-
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
     if (setter) {
       setter.call(textarea, newText);
@@ -815,7 +1187,7 @@
     textarea.focus();
   }
 
-  function schedulePolish(rawText, delayMs) {
+  function handleInputUpdated(rawText) {
     clearTimeout(debounceTimer);
 
     if (!isTextTranslateMode()) {
@@ -824,11 +1196,16 @@
     }
 
     const trimmed = String(rawText || '').trim();
+    currentDraftText = trimmed;
+
     if (!trimmed) {
       lastPolishedText = '';
       savedOriginalBeforeFillBack = '';
-      if (restoreDraftBtnEl) restoreDraftBtnEl.hidden = true;
-      if (hostEl) hostEl.hidden = true;
+      if (restoreDraftBtn) restoreDraftBtn.hidden = true;
+      if (resultCardEl) resultCardEl.hidden = true;
+      if (hostEl && activeDrawer === 'none') {
+        hostEl.hidden = true;
+      }
       return;
     }
 
@@ -837,62 +1214,44 @@
       return;
     }
 
-    if (!isEnglishDraft(trimmed)) {
-      if (hostEl && !savedOriginalBeforeFillBack) {
-        hostEl.hidden = true;
+    ensureMounted();
+    hostEl.hidden = false;
+    updatePolishButtonLabel(trimmed);
+
+    // If user changed the input text in manual mode, collapse previous stale result card cleanly
+    if (trimmed !== lastPolishedText && (cachedSettings.triggerMode || 'manual') === 'manual') {
+      if (resultCardEl) resultCardEl.hidden = true;
+      savedOriginalBeforeFillBack = '';
+      if (restoreDraftBtn) restoreDraftBtn.hidden = true;
+      return;
+    }
+
+    // Optional auto-trigger mode (only if user explicitly switched triggerMode to 'auto' AND >= 2 words)
+    if (cachedSettings.triggerMode === 'auto' && trimmed !== lastPolishedText) {
+      const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+      if (wordCount >= 2) {
+        debounceTimer = setTimeout(() => {
+          triggerPolish(trimmed, false);
+        }, AUTO_DEBOUNCE_MS);
       }
-      return;
     }
-
-    if (!autoTriggerEnabled) {
-      ensureCardMounted();
-      hostEl.hidden = false;
-      renderManualTriggerPrompt(trimmed);
-      return;
-    }
-
-    if (trimmed === lastPolishedText) {
-      return;
-    }
-
-    debounceTimer = setTimeout(() => {
-      triggerPolish(trimmed, false);
-    }, delayMs);
-  }
-
-  function renderManualTriggerPrompt(text) {
-    statusBadgeEl.className = 'pp-badge';
-    statusBadgeEl.textContent = '待手动触发';
-    const row = createEl('div', 'pp-onboarding-row');
-    const hint = createEl('span', 'pp-sug-nuance', '已关闭自动润色，点击按钮分析当前英文草稿：');
-    const btn = createEl('button', 'pp-btn primary', '✦ 立即润色此句');
-    btn.type = 'button';
-    btn.addEventListener('click', () => triggerPolish(text, true));
-    row.append(hint, btn);
-    cardBodyEl.replaceChildren(row);
   }
 
   async function triggerPolish(text, forceRefresh) {
     const normalized = String(text || '').trim();
     if (!normalized) return;
 
-    ensureCardMounted();
+    ensureMounted();
     hostEl.hidden = false;
-    if (isCollapsed) {
-      isCollapsed = false;
-      cardBodyEl.hidden = false;
-      collapseBtnEl.textContent = '收起 ▴';
-    }
+    resultCardEl.hidden = false;
 
     if (!forceRefresh) {
       savedOriginalBeforeFillBack = '';
-      if (restoreDraftBtnEl) restoreDraftBtnEl.hidden = true;
+      if (restoreDraftBtn) restoreDraftBtn.hidden = true;
     }
 
-    currentSourceText = normalized;
     lastPolishedText = normalized;
     const reqId = ++activeRequestId;
-
     renderLoadingState();
 
     try {
@@ -904,7 +1263,7 @@
       if (reqId !== activeRequestId) return;
 
       if (!response?.ok) {
-        renderErrorOrOnboarding(response?.error || '润色请求失败', response?.code, normalized);
+        renderErrorOrOnboarding(response?.error || '润色请求未完成', response?.code, normalized);
         return;
       }
 
@@ -913,7 +1272,7 @@
     } catch (err) {
       if (reqId !== activeRequestId) return;
       renderErrorOrOnboarding(
-        err instanceof Error ? err.message : '扩展后台连接已刷新，请刷新当前 Google Translate 页面后重试。',
+        err instanceof Error ? err.message : '扩展刚刚更新，请刷新当前页面后重试。',
         'EXTENSION_CONTEXT',
         normalized
       );
@@ -921,140 +1280,16 @@
   }
 
   function renderLoadingState() {
-    statusBadgeEl.className = 'pp-badge';
-    statusBadgeEl.textContent = '正在分析语感…';
+    resultHeaderBadgeEl.className = 'gt-pill';
+    resultHeaderBadgeEl.textContent = '正在分析…';
+    resultEngineTagEl.textContent = '';
 
-    const wrap = createEl('div', 'pp-loading');
-    const spinner = createEl('div', 'pp-spinner');
-    const label = createEl('span', '', '正在检查语法、中式英语并生成职场多场景地道表达…');
-    wrap.append(spinner, label);
-    cardBodyEl.replaceChildren(wrap);
-  }
-
-  function updateSettingsButtonAppearance() {
-    if (!settingsBtnEl) return;
-    const hasKey = Boolean(cachedSettings.apiKey && cachedSettings.apiKey.trim());
-    settingsBtnEl.className = hasKey ? 'pp-btn' : 'pp-btn primary';
-    settingsBtnEl.textContent = hasKey ? '⚙ 引擎设置' : '⚙ 设置 API Key';
-  }
-
-  function toggleSettingsDrawer(forceOpen) {
-    if (!settingsDrawerEl) return;
-    isSettingsOpen = typeof forceOpen === 'boolean' ? forceOpen : !isSettingsOpen;
-    if (isSettingsOpen && isCollapsed) {
-      isCollapsed = false;
-      cardBodyEl.hidden = false;
-      collapseBtnEl.textContent = '收起 ▴';
-    }
-    if (isSettingsOpen) {
-      rebuildSettingsDrawer();
-    }
-    settingsDrawerEl.hidden = !isSettingsOpen;
-  }
-
-  async function persistSettings(partial) {
-    const next = { ...cachedSettings, ...partial };
-    cachedSettings = next;
-    autoTriggerEnabled = next.autoTrigger !== false;
-    updateSettingsButtonAppearance();
-    await chrome.storage.local.set({ settings: next });
-    try {
-      await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', payload: next });
-    } catch {
-      // Direct storage write above already persisted settings even if SW was asleep
-    }
-  }
-
-  function rebuildSettingsDrawer() {
-    if (!settingsDrawerEl) return;
-
-    const grid = createEl('div', 'pp-settings-grid');
-
-    // Field 1: API Key
-    const keyField = createEl('div', 'pp-field');
-    const keyLabel = createEl('div', 'pp-field-label');
-    keyLabel.appendChild(createEl('span', '', 'Google AI Studio API Key'));
-    const getLink = createEl('a', 'pp-link', '免费申请 Key ↗');
-    getLink.href = 'https://aistudio.google.com/apikey';
-    getLink.target = '_blank';
-    getLink.rel = 'noopener noreferrer';
-    keyLabel.appendChild(getLink);
-
-    const keyInputWrap = createEl('div', 'pp-onboarding-row');
-    const keyInput = createEl('input', 'pp-input');
-    keyInput.type = 'password';
-    keyInput.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在本地浏览器）';
-    keyInput.value = cachedSettings.apiKey || '';
-
-    const toggleVisBtn = createEl('button', 'pp-btn', '显示');
-    toggleVisBtn.type = 'button';
-    toggleVisBtn.addEventListener('click', () => {
-      const hidden = keyInput.type === 'password';
-      keyInput.type = hidden ? 'text' : 'password';
-      toggleVisBtn.textContent = hidden ? '隐藏' : '显示';
-    });
-    keyInputWrap.append(keyInput, toggleVisBtn);
-    keyField.append(keyLabel, keyInputWrap);
-
-    // Field 2: Model Selection
-    const modelField = createEl('div', 'pp-field');
-    const modelLabel = createEl('div', 'pp-field-label', '润色模型与引擎');
-    const modelSelect = createEl('select', 'pp-select');
-    const modelOptions = [
-      { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（推荐：与 Chrome 侧边栏同款）' },
-      { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（极速响应，最省配额）' },
-      { value: 'gemini-4-argon', label: 'Gemini 4 Argon（深度推理，适合长邮件）' }
-    ];
-    for (const opt of modelOptions) {
-      const o = createEl('option', '', opt.label);
-      o.value = opt.value;
-      if ((cachedSettings.cloudModel || 'gemini-4-hydrogen') === opt.value) {
-        o.selected = true;
-      }
-      modelSelect.appendChild(o);
-    }
-    modelField.append(modelLabel, modelSelect);
-
-    grid.append(keyField, modelField);
-
-    // Field 3: Role Context
-    const ctxField = createEl('div', 'pp-field');
-    const ctxLabel = createEl('div', 'pp-field-label', '我的职场/专业背景语境（帮助 AI 准确识别行业术语缩写，如 MAT2、NG、QA 等）');
-    const ctxInput = createEl('input', 'pp-input');
-    ctxInput.type = 'text';
-    ctxInput.value = cachedSettings.roleContext || '';
-    ctxInput.placeholder = '例如：硬件制造/QA测试工程师，常通过 Teams 和邮件与欧美同事沟通测试与重测问题';
-    ctxField.append(ctxLabel, ctxInput);
-
-    // Actions row
-    const actionsRow = createEl('div', 'pp-onboarding-row');
-    const saveBtn = createEl('button', 'pp-btn primary', '✓ 保存设置并立即润色');
-    saveBtn.type = 'button';
-    saveBtn.addEventListener('click', async () => {
-      saveBtn.disabled = true;
-      saveBtn.textContent = '保存中…';
-      await persistSettings({
-        apiKey: keyInput.value.trim(),
-        cloudModel: modelSelect.value,
-        roleContext: ctxInput.value.trim()
-      });
-      saveBtn.disabled = false;
-      saveBtn.textContent = '✓ 已保存';
-      toggleSettingsDrawer(false);
-      const targetText = savedOriginalBeforeFillBack || getCurrentInputText();
-      if (targetText) {
-        triggerPolish(targetText, true);
-      }
-    });
-
-    const closeBtn = createEl('button', 'pp-btn', '关闭设置');
-    closeBtn.type = 'button';
-    closeBtn.addEventListener('click', () => toggleSettingsDrawer(false));
-
-    const hintSpan = createEl('span', 'pp-sug-nuance', '提示：点击浏览器右上角 🧩 扩展图标也可打开「错题收藏本」与更多设置。');
-    actionsRow.append(saveBtn, closeBtn, hintSpan);
-
-    settingsDrawerEl.replaceChildren(grid, ctxField, actionsRow);
+    const wrap = createEl('div', 'gt-loading');
+    wrap.append(
+      createEl('div', 'gt-spinner'),
+      createEl('span', '', '正在结合职场语境分析表达并生成三种场景改写…')
+    );
+    resultBodyEl.replaceChildren(wrap);
   }
 
   function renderErrorOrOnboarding(errorMessage, errorCode, pendingText) {
@@ -1065,186 +1300,161 @@
       errorCode === 'INVALID_API_KEY' ||
       (missingKey && errorCode === 'EXTENSION_CONTEXT')
     ) {
-      statusBadgeEl.className = 'pp-badge warn';
-      statusBadgeEl.textContent = '请配置 API Key';
+      resultHeaderBadgeEl.className = 'gt-pill warn';
+      resultHeaderBadgeEl.textContent = '请先配置 API Key';
 
-      const box = createEl('div', 'pp-onboarding');
+      const wrap = createEl('div', 'gt-field');
       const desc = createEl(
         'div',
-        'pp-overview',
+        'gt-overview',
         errorCode === 'INVALID_API_KEY'
           ? `API Key 验证未通过：${errorMessage}`
-          : '首次使用：请在下方填入免费的 Google AI Studio API Key，即可启用与 Chrome 侧边栏同款的 Gemini 4 Hydrogen 地道职场润色（个人日常沟通完全在免费额度内）。'
+          : '首次使用请填入免费的 Google AI Studio API Key，即可调用 Gemini 4 Hydrogen 模型进行地道职场表达润色（个人日常使用完全在免费额度内）。'
       );
 
-      const linkWrap = createEl('div', 'pp-sug-nuance');
-      linkWrap.append(document.createTextNode('10 秒免费获取：打开 '));
-      const link = createEl('a', 'pp-link', 'Google AI Studio (aistudio.google.com/apikey)');
-      link.href = 'https://aistudio.google.com/apikey';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      linkWrap.append(link, document.createTextNode(' 点击 Create API key 后粘贴到下方（随时可点右上角「⚙ 引擎设置」修改）：'));
+      const helpRow = createEl('div', 'gt-sug-nuance');
+      helpRow.appendChild(document.createTextNode('获取方式：前往 '));
+      const a = createEl('a', 'gt-link', 'Google AI Studio (aistudio.google.com/apikey)');
+      a.href = 'https://aistudio.google.com/apikey';
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      helpRow.append(a, document.createTextNode(' 创建 Key 后粘贴在下方：'));
 
-      const inputRow = createEl('div', 'pp-onboarding-row');
-      const keyInput = createEl('input', 'pp-input');
-      keyInput.type = 'password';
-      keyInput.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在你本地浏览器中）';
-      keyInput.value = cachedSettings.apiKey || '';
+      const row = createEl('div', 'gt-row');
+      const input = createEl('input', 'gt-input');
+      input.type = 'password';
+      input.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在本地浏览器）';
+      input.value = cachedSettings.apiKey || '';
 
-      const saveBtn = createEl('button', 'pp-btn primary', '保存并立即润色');
+      const saveBtn = createEl('button', 'gt-btn tonal', '保存并立即润色');
       saveBtn.type = 'button';
       saveBtn.addEventListener('click', async () => {
-        const val = keyInput.value.trim();
+        const val = input.value.trim();
         if (!val) {
-          keyInput.focus();
+          input.focus();
           return;
         }
         saveBtn.disabled = true;
-        saveBtn.textContent = '保存中…';
         await persistSettings({ apiKey: val });
+        saveBtn.disabled = false;
         triggerPolish(pendingText, true);
       });
 
-      inputRow.append(keyInput, saveBtn);
-      box.append(desc, linkWrap, inputRow);
-      cardBodyEl.replaceChildren(box);
+      row.append(input, saveBtn);
+      wrap.append(desc, helpRow, row);
+      resultBodyEl.replaceChildren(wrap);
       return;
     }
 
-    statusBadgeEl.className = 'pp-badge warn';
-    statusBadgeEl.textContent = '请求未完成';
-    const errWrap = createEl('div', 'pp-onboarding');
-    const errNotice = createEl('div', 'pp-notice', errorMessage);
-    const actionRow = createEl('div', 'pp-onboarding-row');
-    const openCfgBtn = createEl('button', 'pp-btn', '⚙ 检查 / 修改 API Key');
-    openCfgBtn.type = 'button';
-    openCfgBtn.addEventListener('click', () => toggleSettingsDrawer(true));
-    const retryBtn = createEl('button', 'pp-btn primary', '↻ 重新尝试');
+    resultHeaderBadgeEl.className = 'gt-pill warn';
+    resultHeaderBadgeEl.textContent = '请求未完成';
+    const notice = createEl('div', 'gt-notice', errorMessage);
+    const row = createEl('div', 'gt-row');
+    const retryBtn = createEl('button', 'gt-btn tonal', '重试');
     retryBtn.type = 'button';
     retryBtn.addEventListener('click', () => triggerPolish(pendingText, true));
-    actionRow.append(retryBtn, openCfgBtn);
-    errWrap.append(errNotice, actionRow);
-    cardBodyEl.replaceChildren(errWrap);
+    const cfgBtn = createEl('button', 'gt-btn neutral', '检查 API Key 设置');
+    cfgBtn.type = 'button';
+    cfgBtn.addEventListener('click', () => toggleDrawer('settings'));
+    row.append(retryBtn, cfgBtn);
+    resultBodyEl.replaceChildren(notice, row);
   }
 
   function renderPolishResult(data) {
-    engineTagEl.textContent = data.fromCache ? `${data.engineLabel} · 秒开缓存` : data.engineLabel;
+    resultEngineTagEl.textContent = data.fromCache ? `${data.engineLabel} · 缓存` : data.engineLabel;
 
     if (data.is_already_natural) {
-      statusBadgeEl.className = 'pp-badge ok';
-      statusBadgeEl.textContent = '✓ 原句已很地道';
+      resultHeaderBadgeEl.className = 'gt-pill ok';
+      resultHeaderBadgeEl.textContent = '✓ 原句表达已很地道';
     } else {
-      statusBadgeEl.className = 'pp-badge warn';
-      statusBadgeEl.textContent = `发现 ${data.issues?.length || 1} 处可优化表达`;
+      resultHeaderBadgeEl.className = 'gt-pill';
+      resultHeaderBadgeEl.textContent = data.issues?.length ? `${data.issues.length} 处表达优化点` : '推荐地道改写';
     }
 
-    const fragment = document.createDocumentFragment();
+    const frag = document.createDocumentFragment();
 
     if (data.fallbackNotice || data.upgradeHint) {
-      const notice = createEl('div', 'pp-notice', data.fallbackNotice || data.upgradeHint);
-      fragment.appendChild(notice);
+      frag.appendChild(createEl('div', 'gt-notice', data.fallbackNotice || data.upgradeHint));
     }
 
     if (data.overall_comment) {
-      const overview = createEl('div', 'pp-overview', data.overall_comment);
-      fragment.appendChild(overview);
+      frag.appendChild(createEl('div', 'gt-overview', data.overall_comment));
     }
 
-    // Section 1: Problem Diagnosis
+    // Issues Diagnosis
     if (Array.isArray(data.issues) && data.issues.length > 0) {
-      const issueBlock = createEl('div', '');
-      const issueTitle = createEl('div', 'pp-section-label', '问题诊断（为什么不够地道）');
-      const ul = createEl('ul', 'pp-issues-list');
+      const sec = createEl('div', '');
+      sec.appendChild(createEl('div', 'gt-section-heading', '问题分析'));
+      const ul = createEl('ul', 'gt-issues-list');
 
       data.issues.forEach((issue, idx) => {
-        const li = createEl('li', 'pp-issue-item');
-        const num = createEl('span', 'pp-issue-num', String(idx + 1));
-        const textWrap = createEl('div', '');
-
+        const li = createEl('li', 'gt-issue-row');
+        li.appendChild(createEl('span', 'gt-issue-idx', `${idx + 1}.`));
+        const content = createEl('div', '');
         if (issue.fragment) {
-          const chip = createEl('code', 'pp-code-chip', issue.fragment);
-          textWrap.appendChild(chip);
+          content.appendChild(createEl('code', 'gt-code', issue.fragment));
         }
-        textWrap.appendChild(document.createTextNode(issue.problem || ''));
-
+        content.appendChild(document.createTextNode(issue.problem || ''));
         if (issue.fix_point) {
-          const fixEl = createEl('span', 'pp-fix-point', `→ ${issue.fix_point}`);
-          textWrap.appendChild(fixEl);
+          content.appendChild(createEl('span', 'gt-fix-arrow', `→ ${issue.fix_point}`));
         }
-
-        li.append(num, textWrap);
+        li.appendChild(content);
         ul.appendChild(li);
       });
 
-      issueBlock.append(issueTitle, ul);
-      fragment.appendChild(issueBlock);
+      sec.appendChild(ul);
+      frag.appendChild(sec);
     }
 
-    // Section 2: Scenario-based Suggestions
+    // Full-width readable Scenario Suggestions
     if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
-      const sugSection = createEl('div', '');
-      const sugLabel = createEl('div', 'pp-section-label', '推荐地道表达（按沟通场景选择 · 可直接复制或回填核对中文）');
-      const grid = createEl('div', 'pp-suggestions-grid');
+      const sec = createEl('div', '');
+      sec.appendChild(createEl('div', 'gt-section-heading', '推荐修改方案（按沟通场景选择）'));
+      const stack = createEl('div', 'gt-suggestions-stack');
 
-      data.suggestions.forEach((sug) => {
-        const card = createEl('div', sug.recommended ? 'pp-sug-card recommended' : 'pp-sug-card');
-        const top = createEl('div', 'pp-sug-top');
+      data.suggestions.forEach((sug, idx) => {
+        const row = createEl('div', sug.recommended ? 'gt-sug-row recommended' : 'gt-sug-row');
 
-        const head = createEl('div', 'pp-sug-header');
-        const scenario = createEl('span', 'pp-sug-scenario', sug.scenario);
-        head.appendChild(scenario);
-
+        const top = createEl('div', 'gt-sug-top');
+        const scenWrap = createEl('span', 'gt-sug-scenario', `${idx + 1}. ${sug.scenario}`);
         if (sug.recommended) {
-          const recPill = createEl('span', 'pp-rec-pill', '首选推荐');
-          head.appendChild(recPill);
+          scenWrap.appendChild(createEl('span', 'gt-pill', '首选推荐'));
         }
+        top.appendChild(scenWrap);
 
-        const eng = createEl('div', 'pp-sug-english', sug.english);
-        top.append(head, eng);
+        const eng = createEl('div', 'gt-sug-english', sug.english);
+        row.append(top, eng);
 
         if (sug.chinese_nuance) {
-          const nuance = createEl('div', 'pp-sug-nuance', sug.chinese_nuance);
-          top.appendChild(nuance);
+          row.appendChild(createEl('div', 'gt-sug-nuance', sug.chinese_nuance));
         }
 
-        const actions = createEl('div', 'pp-sug-actions');
+        const actions = createEl('div', 'gt-sug-actions');
 
-        // 1. Copy button
-        const copyBtn = createEl('button', 'pp-btn primary', '复制英文');
+        const copyBtn = createEl('button', 'gt-btn tonal compact', '复制英文');
         copyBtn.type = 'button';
         copyBtn.addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(sug.english);
-            copyBtn.textContent = '✓ 已复制';
-            setTimeout(() => {
-              copyBtn.textContent = '复制英文';
-            }, 1600);
-          } catch {
-            copyBtn.textContent = '复制失败';
-          }
+          await navigator.clipboard.writeText(sug.english);
+          copyBtn.textContent = '✓ 已复制';
+          setTimeout(() => { copyBtn.textContent = '复制英文'; }, 1500);
         });
 
-        // 2. Fill-back into Google Translate button
-        const fillBtn = createEl('button', 'pp-btn', '⇄ 回填核对中文');
+        const fillBtn = createEl('button', 'gt-btn neutral compact', '⇄ 回填核对中文');
         fillBtn.type = 'button';
-        fillBtn.title = '将此句填入左侧 Google Translate 输入框，立刻核对右侧中文翻译是否完全符合本意';
         fillBtn.addEventListener('click', () => {
           fillTextIntoGoogleTranslate(sug.english, false);
           fillBtn.textContent = '✓ 已回填';
-          setTimeout(() => {
-            fillBtn.textContent = '⇄ 回填核对中文';
-          }, 1500);
+          setTimeout(() => { fillBtn.textContent = '⇄ 回填核对中文'; }, 1500);
         });
 
-        // 3. Save to Phrasebook ("原句 vs 地道表达" 错题本)
-        const saveBtn = createEl('button', 'pp-btn', '☆ 记入错题本');
+        const saveBtn = createEl('button', 'gt-btn neutral compact', '☆ 记入错题本');
         saveBtn.type = 'button';
         saveBtn.addEventListener('click', async () => {
           saveBtn.disabled = true;
           const res = await chrome.runtime.sendMessage({
             type: 'SAVE_PHRASEBOOK_ITEM',
             payload: {
-              originalText: data.originalText || currentSourceText,
+              originalText: data.originalText || currentDraftText,
               polishedText: sug.english,
               scenario: sug.scenario,
               chineseNuance: sug.chinese_nuance,
@@ -1255,57 +1465,76 @@
           });
           saveBtn.disabled = false;
           if (res?.ok) {
-            saveBtn.className = 'pp-btn saved';
-            saveBtn.textContent = '★ 已收入错题本';
+            saveBtn.className = 'gt-btn saved compact';
+            saveBtn.textContent = '★ 已收藏';
+            const pbRes = await chrome.runtime.sendMessage({ type: 'GET_PHRASEBOOK' });
+            if (pbRes?.ok && Array.isArray(pbRes.data)) {
+              phrasebookCache = pbRes.data;
+              updatePhrasebookCountButton();
+              if (activeDrawer === 'phrasebook') renderPhrasebookDrawer();
+            }
           }
         });
 
         actions.append(copyBtn, fillBtn, saveBtn);
-        card.append(top, actions);
-        grid.appendChild(card);
+        row.appendChild(actions);
+        stack.appendChild(row);
       });
 
-      sugSection.append(sugLabel, grid);
-      fragment.appendChild(sugSection);
+      sec.appendChild(stack);
+      frag.appendChild(sec);
     }
 
-    // Section 3: Pro Tip
     if (data.pro_tip) {
-      const tip = createEl('div', 'pp-tip-box', `💡 ${data.pro_tip}`);
-      fragment.appendChild(tip);
+      frag.appendChild(createEl('div', 'gt-tip', `💡 ${data.pro_tip}`));
     }
 
-    cardBodyEl.replaceChildren(fragment);
+    resultBodyEl.replaceChildren(frag);
   }
 
   async function init() {
     try {
-      const stored = await chrome.storage.local.get('settings');
+      const stored = await chrome.storage.local.get(['settings', 'phrasebook']);
       if (stored?.settings) {
         cachedSettings = { ...cachedSettings, ...stored.settings };
-        autoTriggerEnabled = cachedSettings.autoTrigger !== false;
+      }
+      if (Array.isArray(stored?.phrasebook)) {
+        phrasebookCache = stored.phrasebook;
       }
     } catch {
-      // Ignore initial storage read error
+      // Ignore storage init error
     }
 
-    // Listen to storage changes so updating settings in popup or another tab syncs immediately
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.settings?.newValue) {
-        cachedSettings = { ...cachedSettings, ...changes.settings.newValue };
-        autoTriggerEnabled = cachedSettings.autoTrigger !== false;
-        updateSettingsButtonAppearance();
+      if (area === 'local') {
+        if (changes.settings?.newValue) {
+          cachedSettings = { ...cachedSettings, ...changes.settings.newValue };
+          updateSettingsButtonAppearance();
+        }
+        if (Array.isArray(changes.phrasebook?.newValue)) {
+          phrasebookCache = changes.phrasebook.newValue;
+          updatePhrasebookCountButton();
+          if (activeDrawer === 'phrasebook') renderPhrasebookDrawer();
+        }
       }
     });
 
-    // Event delegation on document so textarea replacement by Google's SPA never breaks listeners
+    // Keyboard shortcut Alt+P to trigger polish immediately
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        const text = savedOriginalBeforeFillBack || getCurrentInputText();
+        if (text) {
+          e.preventDefault();
+          triggerPolish(text, true);
+        }
+      }
+    });
+
     document.addEventListener(
       'paste',
       (e) => {
         if (e.target instanceof HTMLTextAreaElement) {
-          setTimeout(() => {
-            schedulePolish(e.target.value, PASTE_DELAY_MS);
-          }, 40);
+          setTimeout(() => handleInputUpdated(e.target.value), 40);
         }
       },
       true
@@ -1315,34 +1544,36 @@
       'input',
       (e) => {
         if (e.target instanceof HTMLTextAreaElement) {
-          schedulePolish(e.target.value, INPUT_DEBOUNCE_MS);
+          handleInputUpdated(e.target.value);
         }
       },
       true
     );
 
-    // Observe SPA URL/DOM changes (e.g., clicking Clear 'X' button, History items, or theme toggle)
     let lastHref = location.href;
     const observer = new MutationObserver(() => {
       if (location.href !== lastHref) {
         lastHref = location.href;
-        const currentText = getCurrentInputText();
-        schedulePolish(currentText, INPUT_DEBOUNCE_MS);
+        handleInputUpdated(getCurrentInputText());
       }
       if (hostEl && !hostEl.isConnected && !hostEl.hidden) {
-        ensureCardMounted();
+        ensureMounted();
       }
       syncThemeAttribute();
     });
 
     if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style']
+      });
     }
 
-    // Check if Google Translate already loaded with `?text=...` in URL (just like opening a saved link)
     const initialText = getCurrentInputText();
-    if (initialText && isEnglishDraft(initialText)) {
-      schedulePolish(initialText, 500);
+    if (initialText) {
+      handleInputUpdated(initialText);
     }
   }
 

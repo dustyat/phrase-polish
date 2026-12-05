@@ -38,7 +38,12 @@
             <input id="pb-quiz-mode" type="checkbox">
             <span>遮挡自测</span>
           </label>
-          <button id="pb-export-md" class="btn" type="button">导出 Markdown</button>
+          <div class="input-group">
+            <button id="pb-export-md" class="btn" type="button">导出 Markdown</button>
+            <button id="pb-export-json" class="btn" type="button">备份 JSON</button>
+            <button id="pb-import-json" class="btn" type="button">导入恢复</button>
+            <input id="pb-import-file" type="file" accept=".json,application/json" hidden>
+          </div>
         </div>
       </div>
 
@@ -90,10 +95,13 @@
           <textarea id="role-context" class="textarea" rows="3" placeholder="例如：硬件制造/QA测试工程师，常通过 Teams 和邮件与欧美同事沟通测试项、良率、重测(retest)与异常分析"></textarea>
         </div>
 
-        <label class="checkbox-row">
-          <input id="auto-trigger" type="checkbox" checked>
-          <span>在 Google Translate 粘贴或输入英文时自动生成润色卡片</span>
-        </label>
+        <div class="field">
+          <label class="field-label" for="trigger-mode">Google Translate 润色触发方式</label>
+          <select id="trigger-mode" class="select">
+            <option value="manual">点击「✦ 润色地道表达」按钮时才触发（推荐：查单词不打扰）</option>
+            <option value="auto">输入英文句子后自动触发润色</option>
+          </select>
+        </div>
 
         <div class="form-footer">
           <span id="save-toast" class="save-toast" role="status" aria-live="polite"></span>

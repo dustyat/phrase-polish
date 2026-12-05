@@ -15,7 +15,7 @@ const DEFAULT_SETTINGS = {
   apiKey: '',
   cloudModel: 'gemini-4-hydrogen',
   roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
-  autoTrigger: true
+  triggerMode: 'manual' // 'manual' (default: click button to polish) | 'auto'
 };
 
 const CACHE_KEY = 'polishResultCache';
@@ -169,6 +169,11 @@ function handleMessage(message, _sender, sendResponse) {
           sendResponse({ ok: true, data: updated });
           break;
         }
+        case 'IMPORT_PHRASEBOOK': {
+          const merged = await importPhrasebookItems(message.payload?.items);
+          sendResponse({ ok: true, data: merged });
+          break;
+        }
         case 'CHECK_LOCAL_AI': {
           const status = await checkLocalModelStatus();
           sendResponse({ ok: true, data: status });
@@ -203,15 +208,16 @@ function buildSystemInstruction(roleContext) {
   return [
     '你是一位精通欧美职场与工程技术沟通的资深英语表达教练。',
     contextLine,
-    '用户正在准备用英文给同事发消息或邮件，并把草稿粘贴到了翻译工具中核对意思。',
-    '你的任务：',
-    '1. 精准诊断原句中的中式英语（Chinglish）、语法缺失（如漏掉系动词/被动语态分词错误/冠词主语缺失）以及容易引起欧美同事困惑的行业缩写（例如亚洲工厂常用 NG，欧美工程师更通用 fails / defective）。',
-    '2. 保留用户原本想表达的核心业务含义与专有名词代号（如项目名、测试项 MAT2 等不要擅自篡改），给出 3 个不同场景的地道改写：',
-    '   - 场景 1：简明日常沟通 (Teams / Slack) —— 自然流畅、不生硬',
+    '用户正在准备用英文给同事发消息或邮件：',
+    '- 若用户输入的是【英文草稿】：请精准诊断其中的中式英语（Chinglish）、语法缺失（如漏掉系动词/被动语态分词错误/主语缺失）及易引发跨文化误解的缩写（例如亚洲工厂常用 NG，欧美工程师更通用 fails / defective）。',
+    '- 若用户输入的是【中文原意】（想看地道英文怎么写）：请在 issues 中简要提醒该句直译成英文最容易踩的 1-2 个中式英语坑，并直接给出地道英文表达。',
+    '输出要求：',
+    '1. 保留专有名词与项目/测试项代号（如 MAT2、FAI 等不要篡改），按 3 个职场场景给出地道英文：',
+    '   - 场景 1：简明日常沟通 (Teams / Slack) —— 自然简练、不生硬',
     '   - 场景 2：地道专业表达 —— 最符合欧美母语工程师/职场人士习惯的句式',
     '   - 场景 3：正式邮件沟通 (Email) —— 礼貌得体、结构完整',
-    '3. 每个改写方案附上简短中文回译与语感说明，帮助用户确认“意思完全对得上”且“知道好在哪里”。',
-    '4. 给出一句简短易记的规律总结（pro_tip），方便用户收入错题本长期掌握。'
+    '2. 每个方案附上简短中文回译核对与语感说明，帮助用户确认“意思完全准确”且“知道好在哪里”。',
+    '3. 给出一句简短易记的规律总结（pro_tip），方便用户收入错题本长期掌握。'
   ].join('\n');
 }
 
@@ -685,4 +691,40 @@ async function markPhrasebookReviewed(id) {
   });
   await chrome.storage.local.set({ phrasebook: updated });
   return updated;
+}
+
+async function importPhrasebookItems(incomingItems) {
+  if (!Array.isArray(incomingItems)) {
+    throw new Error('导入文件格式无效：未找到错题数组。');
+  }
+  const { phrasebook = [] } = await chrome.storage.local.get('phrasebook');
+  const merged = [...phrasebook];
+
+  for (const raw of incomingItems) {
+    const orig = String(raw?.originalText || '').trim();
+    const good = String(raw?.polishedText || '').trim();
+    if (!orig || !good) continue;
+
+    const exists = merged.some(
+      (e) => e.originalText.toLowerCase() === orig.toLowerCase() && e.polishedText.toLowerCase() === good.toLowerCase()
+    );
+    if (!exists) {
+      merged.push({
+        id: String(raw.id || `pb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+        originalText: orig,
+        polishedText: good,
+        scenario: String(raw.scenario || '地道专业表达'),
+        chineseNuance: String(raw.chineseNuance || ''),
+        issuesSummary: Array.isArray(raw.issuesSummary) ? raw.issuesSummary.map(String) : [],
+        proTip: String(raw.proTip || ''),
+        engineLabel: String(raw.engineLabel || ''),
+        createdAt: String(raw.createdAt || new Date().toISOString()),
+        updatedAt: new Date().toISOString(),
+        reviewCount: Number(raw.reviewCount) || 0
+      });
+    }
+  }
+
+  await chrome.storage.local.set({ phrasebook: merged });
+  return merged;
 }

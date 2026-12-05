@@ -11,6 +11,9 @@ const phrasebookCountEl = document.getElementById('phrasebook-count');
 const pbSearchInput = document.getElementById('pb-search');
 const pbQuizToggle = document.getElementById('pb-quiz-mode');
 const pbExportBtn = document.getElementById('pb-export-md');
+const pbExportJsonBtn = document.getElementById('pb-export-json');
+const pbImportJsonBtn = document.getElementById('pb-import-json');
+const pbImportFileInput = document.getElementById('pb-import-file');
 const pbListEl = document.getElementById('pb-list');
 
 const settingsForm = document.getElementById('settings-form');
@@ -21,7 +24,7 @@ const cloudModelSelect = document.getElementById('cloud-model');
 const localAiBadge = document.getElementById('local-ai-badge');
 const localAiDesc = document.getElementById('local-ai-desc');
 const roleContextInput = document.getElementById('role-context');
-const autoTriggerCheckbox = document.getElementById('auto-trigger');
+const triggerModeSelect = document.getElementById('trigger-mode');
 const saveToastEl = document.getElementById('save-toast');
 
 let allPhrasebookItems = [];
@@ -222,6 +225,39 @@ async function initPopup() {
     renderPhrasebook();
   });
   pbExportBtn.addEventListener('click', exportPhrasebookMarkdown);
+  pbExportJsonBtn.addEventListener('click', () => {
+    if (allPhrasebookItems.length === 0) return;
+    const today = formatShortDate(new Date().toISOString());
+    const blob = new Blob(
+      [JSON.stringify({ exportedAt: new Date().toISOString(), items: allPhrasebookItems }, null, 2)],
+      { type: 'application/json;charset=utf-8' }
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `phrase-polish-backup-${today}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+  pbImportJsonBtn.addEventListener('click', () => pbImportFileInput.click());
+  pbImportFileInput.addEventListener('change', async () => {
+    const file = pbImportFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      const items = Array.isArray(parsed) ? parsed : parsed?.items;
+      const res = await chrome.runtime.sendMessage({ type: 'IMPORT_PHRASEBOOK', payload: { items } });
+      if (res?.ok && Array.isArray(res.data)) {
+        allPhrasebookItems = res.data;
+        renderPhrasebook();
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  });
 
   toggleKeyVisBtn.addEventListener('click', () => {
     const isPwd = apiKeyInput.type === 'password';
@@ -245,7 +281,7 @@ async function initPopup() {
     apiKeyInput.value = settings.apiKey || '';
     cloudModelSelect.value = settings.cloudModel || 'gemini-4-hydrogen';
     roleContextInput.value = settings.roleContext || '';
-    autoTriggerCheckbox.checked = settings.autoTrigger !== false;
+    triggerModeSelect.value = settings.triggerMode || 'manual';
 
     if (localStatus?.available) {
       localAiBadge.className = 'status-pill ok';
@@ -273,7 +309,7 @@ async function initPopup() {
       apiKey: apiKeyInput.value.trim(),
       cloudModel: cloudModelSelect.value,
       roleContext: roleContextInput.value.trim(),
-      autoTrigger: autoTriggerCheckbox.checked
+      triggerMode: triggerModeSelect.value
     };
 
     const res = await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', payload });
