@@ -20,8 +20,10 @@
   let hostEl = null;
   let shadowRoot = null;
   let cardBodyEl = null;
+  let settingsDrawerEl = null;
   let statusBadgeEl = null;
   let engineTagEl = null;
+  let settingsBtnEl = null;
   let collapseBtnEl = null;
   let refreshBtnEl = null;
   let restoreDraftBtnEl = null;
@@ -33,7 +35,15 @@
   let savedOriginalBeforeFillBack = '';
   let skipNextInputValue = '';
   let isCollapsed = false;
+  let isSettingsOpen = false;
   let autoTriggerEnabled = true;
+  let cachedSettings = {
+    engineMode: 'auto',
+    apiKey: '',
+    cloudModel: 'gemini-4-hydrogen',
+    roleContext: '外企/跨国团队职场沟通（涉及工程、研发、测试 QA/QC 或项目协作，常通过 Teams/Slack 和邮件与同事沟通）',
+    autoTrigger: true
+  };
   let lastResultData = null;
 
   const CARD_STYLES = `
@@ -499,6 +509,52 @@
       border-radius: 6px;
       background: var(--pp-bg);
       color: var(--pp-text);
+      font-family: inherit;
+    }
+
+    .pp-select {
+      padding: 7px 10px;
+      font-size: 13px;
+      border: 1px solid var(--pp-border);
+      border-radius: 6px;
+      background: var(--pp-bg);
+      color: var(--pp-text);
+      font-family: inherit;
+    }
+
+    .pp-settings-drawer {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--pp-border);
+      background: var(--pp-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .pp-settings-drawer[hidden] {
+      display: none !important;
+    }
+
+    .pp-settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+
+    .pp-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .pp-field-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--pp-text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
 
     .pp-link {
@@ -648,20 +704,38 @@
         }
       });
 
+      settingsBtnEl = createEl(
+        'button',
+        cachedSettings.apiKey ? 'pp-btn' : 'pp-btn primary',
+        cachedSettings.apiKey ? '⚙ 引擎设置' : '⚙ 设置 API Key'
+      );
+      settingsBtnEl.type = 'button';
+      settingsBtnEl.addEventListener('click', () => {
+        toggleSettingsDrawer();
+      });
+
       collapseBtnEl = createEl('button', 'pp-btn', '收起 ▴');
       collapseBtnEl.type = 'button';
       collapseBtnEl.addEventListener('click', () => {
         isCollapsed = !isCollapsed;
         cardBodyEl.hidden = isCollapsed;
+        if (isCollapsed && settingsDrawerEl) {
+          settingsDrawerEl.hidden = true;
+          isSettingsOpen = false;
+        }
         collapseBtnEl.textContent = isCollapsed ? '展开 ▾' : '收起 ▴';
       });
 
-      headerActions.append(restoreDraftBtnEl, refreshBtnEl, collapseBtnEl);
+      headerActions.append(restoreDraftBtnEl, settingsBtnEl, refreshBtnEl, collapseBtnEl);
       headerEl.append(headerLeft, headerActions);
 
+      settingsDrawerEl = createEl('div', 'pp-settings-drawer');
+      settingsDrawerEl.hidden = true;
+
       cardBodyEl = createEl('div', 'pp-body');
-      cardEl.append(headerEl, cardBodyEl);
+      cardEl.append(headerEl, settingsDrawerEl, cardBodyEl);
       shadowRoot.append(styleEl, cardEl);
+      rebuildSettingsDrawer();
     }
 
     if (anchor && hostEl.parentElement !== anchor.parent) {
@@ -857,32 +931,165 @@
     cardBodyEl.replaceChildren(wrap);
   }
 
+  function updateSettingsButtonAppearance() {
+    if (!settingsBtnEl) return;
+    const hasKey = Boolean(cachedSettings.apiKey && cachedSettings.apiKey.trim());
+    settingsBtnEl.className = hasKey ? 'pp-btn' : 'pp-btn primary';
+    settingsBtnEl.textContent = hasKey ? '⚙ 引擎设置' : '⚙ 设置 API Key';
+  }
+
+  function toggleSettingsDrawer(forceOpen) {
+    if (!settingsDrawerEl) return;
+    isSettingsOpen = typeof forceOpen === 'boolean' ? forceOpen : !isSettingsOpen;
+    if (isSettingsOpen && isCollapsed) {
+      isCollapsed = false;
+      cardBodyEl.hidden = false;
+      collapseBtnEl.textContent = '收起 ▴';
+    }
+    if (isSettingsOpen) {
+      rebuildSettingsDrawer();
+    }
+    settingsDrawerEl.hidden = !isSettingsOpen;
+  }
+
+  async function persistSettings(partial) {
+    const next = { ...cachedSettings, ...partial };
+    cachedSettings = next;
+    autoTriggerEnabled = next.autoTrigger !== false;
+    updateSettingsButtonAppearance();
+    await chrome.storage.local.set({ settings: next });
+    try {
+      await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', payload: next });
+    } catch {
+      // Direct storage write above already persisted settings even if SW was asleep
+    }
+  }
+
+  function rebuildSettingsDrawer() {
+    if (!settingsDrawerEl) return;
+
+    const grid = createEl('div', 'pp-settings-grid');
+
+    // Field 1: API Key
+    const keyField = createEl('div', 'pp-field');
+    const keyLabel = createEl('div', 'pp-field-label');
+    keyLabel.appendChild(createEl('span', '', 'Google AI Studio API Key'));
+    const getLink = createEl('a', 'pp-link', '免费申请 Key ↗');
+    getLink.href = 'https://aistudio.google.com/apikey';
+    getLink.target = '_blank';
+    getLink.rel = 'noopener noreferrer';
+    keyLabel.appendChild(getLink);
+
+    const keyInputWrap = createEl('div', 'pp-onboarding-row');
+    const keyInput = createEl('input', 'pp-input');
+    keyInput.type = 'password';
+    keyInput.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在本地浏览器）';
+    keyInput.value = cachedSettings.apiKey || '';
+
+    const toggleVisBtn = createEl('button', 'pp-btn', '显示');
+    toggleVisBtn.type = 'button';
+    toggleVisBtn.addEventListener('click', () => {
+      const hidden = keyInput.type === 'password';
+      keyInput.type = hidden ? 'text' : 'password';
+      toggleVisBtn.textContent = hidden ? '隐藏' : '显示';
+    });
+    keyInputWrap.append(keyInput, toggleVisBtn);
+    keyField.append(keyLabel, keyInputWrap);
+
+    // Field 2: Model Selection
+    const modelField = createEl('div', 'pp-field');
+    const modelLabel = createEl('div', 'pp-field-label', '润色模型与引擎');
+    const modelSelect = createEl('select', 'pp-select');
+    const modelOptions = [
+      { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（推荐：与 Chrome 侧边栏同款）' },
+      { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（极速响应，最省配额）' },
+      { value: 'gemini-4-argon', label: 'Gemini 4 Argon（深度推理，适合长邮件）' }
+    ];
+    for (const opt of modelOptions) {
+      const o = createEl('option', '', opt.label);
+      o.value = opt.value;
+      if ((cachedSettings.cloudModel || 'gemini-4-hydrogen') === opt.value) {
+        o.selected = true;
+      }
+      modelSelect.appendChild(o);
+    }
+    modelField.append(modelLabel, modelSelect);
+
+    grid.append(keyField, modelField);
+
+    // Field 3: Role Context
+    const ctxField = createEl('div', 'pp-field');
+    const ctxLabel = createEl('div', 'pp-field-label', '我的职场/专业背景语境（帮助 AI 准确识别行业术语缩写，如 MAT2、NG、QA 等）');
+    const ctxInput = createEl('input', 'pp-input');
+    ctxInput.type = 'text';
+    ctxInput.value = cachedSettings.roleContext || '';
+    ctxInput.placeholder = '例如：硬件制造/QA测试工程师，常通过 Teams 和邮件与欧美同事沟通测试与重测问题';
+    ctxField.append(ctxLabel, ctxInput);
+
+    // Actions row
+    const actionsRow = createEl('div', 'pp-onboarding-row');
+    const saveBtn = createEl('button', 'pp-btn primary', '✓ 保存设置并立即润色');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      await persistSettings({
+        apiKey: keyInput.value.trim(),
+        cloudModel: modelSelect.value,
+        roleContext: ctxInput.value.trim()
+      });
+      saveBtn.disabled = false;
+      saveBtn.textContent = '✓ 已保存';
+      toggleSettingsDrawer(false);
+      const targetText = savedOriginalBeforeFillBack || getCurrentInputText();
+      if (targetText) {
+        triggerPolish(targetText, true);
+      }
+    });
+
+    const closeBtn = createEl('button', 'pp-btn', '关闭设置');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => toggleSettingsDrawer(false));
+
+    const hintSpan = createEl('span', 'pp-sug-nuance', '提示：点击浏览器右上角 🧩 扩展图标也可打开「错题收藏本」与更多设置。');
+    actionsRow.append(saveBtn, closeBtn, hintSpan);
+
+    settingsDrawerEl.replaceChildren(grid, ctxField, actionsRow);
+  }
+
   function renderErrorOrOnboarding(errorMessage, errorCode, pendingText) {
-    if (errorCode === 'NO_ENGINE_AVAILABLE' || errorCode === 'MISSING_API_KEY' || errorCode === 'INVALID_API_KEY') {
+    const missingKey = !cachedSettings.apiKey || !cachedSettings.apiKey.trim();
+    if (
+      errorCode === 'NO_ENGINE_AVAILABLE' ||
+      errorCode === 'MISSING_API_KEY' ||
+      errorCode === 'INVALID_API_KEY' ||
+      (missingKey && errorCode === 'EXTENSION_CONTEXT')
+    ) {
       statusBadgeEl.className = 'pp-badge warn';
-      statusBadgeEl.textContent = '首次快速配置';
+      statusBadgeEl.textContent = '请配置 API Key';
 
       const box = createEl('div', 'pp-onboarding');
       const desc = createEl(
         'div',
         'pp-overview',
         errorCode === 'INVALID_API_KEY'
-          ? `API Key 验证失败：${errorMessage}`
-          : '首次使用：填入免费的 Google AI Studio API Key，即可直接调用与浏览器侧边栏同款的 Gemini 4 Hydrogen 模型（个人日常沟通免费额度完全够用）。'
+          ? `API Key 验证未通过：${errorMessage}`
+          : '首次使用：请在下方填入免费的 Google AI Studio API Key，即可启用与 Chrome 侧边栏同款的 Gemini 4 Hydrogen 地道职场润色（个人日常沟通完全在免费额度内）。'
       );
 
       const linkWrap = createEl('div', 'pp-sug-nuance');
-      linkWrap.append(document.createTextNode('10 秒获取免费 Key：前往 '));
+      linkWrap.append(document.createTextNode('10 秒免费获取：打开 '));
       const link = createEl('a', 'pp-link', 'Google AI Studio (aistudio.google.com/apikey)');
       link.href = 'https://aistudio.google.com/apikey';
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      linkWrap.append(link, document.createTextNode(' 创建后粘贴到下方：'));
+      linkWrap.append(link, document.createTextNode(' 点击 Create API key 后粘贴到下方（随时可点右上角「⚙ 引擎设置」修改）：'));
 
       const inputRow = createEl('div', 'pp-onboarding-row');
       const keyInput = createEl('input', 'pp-input');
       keyInput.type = 'password';
-      keyInput.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在本地浏览器）';
+      keyInput.placeholder = '粘贴 AIza... 开头的 Gemini API Key（仅保存在你本地浏览器中）';
+      keyInput.value = cachedSettings.apiKey || '';
 
       const saveBtn = createEl('button', 'pp-btn primary', '保存并立即润色');
       saveBtn.type = 'button';
@@ -894,30 +1101,30 @@
         }
         saveBtn.disabled = true;
         saveBtn.textContent = '保存中…';
-        await chrome.runtime.sendMessage({
-          type: 'SAVE_SETTINGS',
-          payload: { apiKey: val }
-        });
+        await persistSettings({ apiKey: val });
         triggerPolish(pendingText, true);
       });
 
       inputRow.append(keyInput, saveBtn);
-
-      const localHint = createEl(
-        'div',
-        'pp-sug-nuance',
-        '备选免 Key 方案：若想纯离线使用 Chrome 本地 Gemini Nano，可在 chrome://flags 中开启 Prompt API for Gemini Nano 并下载模型，本插件会自动识别兜底。'
-      );
-
-      box.append(desc, linkWrap, inputRow, localHint);
+      box.append(desc, linkWrap, inputRow);
       cardBodyEl.replaceChildren(box);
       return;
     }
 
     statusBadgeEl.className = 'pp-badge warn';
     statusBadgeEl.textContent = '请求未完成';
+    const errWrap = createEl('div', 'pp-onboarding');
     const errNotice = createEl('div', 'pp-notice', errorMessage);
-    cardBodyEl.replaceChildren(errNotice);
+    const actionRow = createEl('div', 'pp-onboarding-row');
+    const openCfgBtn = createEl('button', 'pp-btn', '⚙ 检查 / 修改 API Key');
+    openCfgBtn.type = 'button';
+    openCfgBtn.addEventListener('click', () => toggleSettingsDrawer(true));
+    const retryBtn = createEl('button', 'pp-btn primary', '↻ 重新尝试');
+    retryBtn.type = 'button';
+    retryBtn.addEventListener('click', () => triggerPolish(pendingText, true));
+    actionRow.append(retryBtn, openCfgBtn);
+    errWrap.append(errNotice, actionRow);
+    cardBodyEl.replaceChildren(errWrap);
   }
 
   function renderPolishResult(data) {
@@ -1073,18 +1280,21 @@
 
   async function init() {
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
-      if (res?.ok && res.data?.settings) {
-        autoTriggerEnabled = res.data.settings.autoTrigger !== false;
+      const stored = await chrome.storage.local.get('settings');
+      if (stored?.settings) {
+        cachedSettings = { ...cachedSettings, ...stored.settings };
+        autoTriggerEnabled = cachedSettings.autoTrigger !== false;
       }
     } catch {
-      // Ignore initial settings fetch error
+      // Ignore initial storage read error
     }
 
-    // Listen to storage changes so toggling autoTrigger in popup updates live tabs immediately
+    // Listen to storage changes so updating settings in popup or another tab syncs immediately
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes.settings?.newValue) {
-        autoTriggerEnabled = changes.settings.newValue.autoTrigger !== false;
+        cachedSettings = { ...cachedSettings, ...changes.settings.newValue };
+        autoTriggerEnabled = cachedSettings.autoTrigger !== false;
+        updateSettingsButtonAppearance();
       }
     });
 

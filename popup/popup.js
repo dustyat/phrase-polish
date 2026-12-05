@@ -249,16 +249,20 @@ async function initPopup() {
 
     if (localStatus?.available) {
       localAiBadge.className = 'status-pill ok';
-      localAiBadge.textContent = localStatus.state === 'available' ? '已就绪' : '可按需下载';
+      localAiBadge.textContent = '已就绪';
+    } else if (localStatus?.canDownload) {
+      localAiBadge.className = 'status-pill';
+      localAiBadge.textContent = '未下载模型';
     } else {
       localAiBadge.className = 'status-pill';
       localAiBadge.textContent = '未启用';
     }
     localAiDesc.textContent = localStatus?.reason || '';
 
-    // Auto-focus settings tab on very first launch if neither API key nor local model is active
-    if (!settings.apiKey && !localStatus?.available && allPhrasebookItems.length === 0) {
+    // Auto-focus settings tab whenever API key is not configured yet (unless local Nano is ready)
+    if (!settings.apiKey && !localStatus?.available) {
       switchTab('settings');
+      apiKeyInput.focus();
     }
   }
 

@@ -100,6 +100,9 @@ async function runTests() {
     structuredClone,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
+    Promise,
     Date,
     Math,
     JSON,
@@ -139,6 +142,28 @@ async function runTests() {
       const keepOpen = onMessageHandler(msg, {}, (resp) => resolve(resp));
       assert.equal(keepOpen, true, 'onMessage must return true for async sendResponse');
     });
+
+  // Regression test: Fresh install with empty apiKey and LanguageModel in 'downloadable' state
+  // must NOT call LanguageModel.create() (which hangs MV3 service workers) and must immediately return NO_ENGINE_AVAILABLE
+  let createCalledWhenDownloadable = false;
+  sandbox.LanguageModel = {
+    async availability() {
+      return 'downloadable';
+    },
+    async create() {
+      createCalledWhenDownloadable = true;
+      return new Promise(() => {}); // Would hang forever if called
+    }
+  };
+
+  const freshInstallRes = await sendMessageToSW({
+    type: 'POLISH_TEXT',
+    payload: { text: 'if MAT2 NG, how many times could be retest?' }
+  });
+  assert.equal(freshInstallRes.ok, false);
+  assert.equal(freshInstallRes.code, 'NO_ENGINE_AVAILABLE');
+  assert.equal(createCalledWhenDownloadable, false, 'Must never call LanguageModel.create() when only downloadable');
+  delete sandbox.LanguageModel;
 
   // Save API key
   const saveRes = await sendMessageToSW({

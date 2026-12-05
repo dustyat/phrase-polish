@@ -132,6 +132,7 @@ https://github.com/dustyat/phrase-polish
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.0.1 | 2026-12-05 | Fix fresh-install message channel timeout when Chrome local model is not yet downloaded; add an always-accessible inline API Key & model settings drawer directly inside the Google Translate card. | Submitted |
 | 1.0.0 | 2026-12-04 | Initial release with Google Translate inline polishing card, dual-engine support (Gemini Cloud + Chrome local model), back-translation check, and local phrasebook with Markdown export. | Published |
 
 ---

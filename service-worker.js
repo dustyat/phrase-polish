@@ -104,7 +104,28 @@ async function handleInstalled(details) {
   }
 }
 
+function withTimeout(promise, ms, timeoutMessage) {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== null) clearTimeout(timerId);
+  });
+}
+
 function handleMessage(message, _sender, sendResponse) {
+  // Keep MV3 service worker alive while async request is in flight so the message channel never closes prematurely
+  const keepAliveTimer = setInterval(async () => {
+    try {
+      await chrome.storage.session.get('__keepalive');
+    } catch {
+      // Ignore keepalive ping error
+    }
+  }, 10000);
+
   (async () => {
     try {
       switch (message?.type) {
@@ -162,6 +183,8 @@ function handleMessage(message, _sender, sendResponse) {
         error: err instanceof Error ? err.message : String(err),
         code: err?.code || 'UNKNOWN_ERROR'
       });
+    } finally {
+      clearInterval(keepAliveTimer);
     }
   })();
   return true; // Keep message channel open for async response
@@ -318,11 +341,11 @@ async function polishWithCloudGemini(text, settings) {
         'x-goog-api-key': apiKey
       },
       body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(20000)
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'TimeoutError') {
-      throw new Error('Gemini API 请求超时（25s），请检查网络连接后重试。', { cause: err });
+      throw new Error('Gemini API 请求超时（20s），请检查网络连接后重试。', { cause: err });
     }
     throw new Error(`无法连接 Gemini API，请检查网络环境：${err.message}`, { cause: err });
   }
@@ -399,38 +422,60 @@ function formatModelLabel(model) {
 
 /**
  * Fallback / Local Engine: Chrome Built-in Prompt API (`globalThis.LanguageModel`)
+ *
+ * IMPORTANT: Only `availability === 'available'` means the on-device Gemini Nano model is
+ * already downloaded and ready to run inside a background Service Worker without hanging!
+ * States `'downloadable'` / `'downloading'` require a foreground user gesture & multi-GB
+ * download, so they MUST return `available: false` to avoid hanging MV3 message channels.
  */
 async function checkLocalModelStatus() {
   if (typeof globalThis.LanguageModel === 'undefined') {
     return {
       available: false,
+      canDownload: false,
       state: 'unsupported',
-      reason: '当前浏览器环境未暴露 LanguageModel (Prompt API)，需 Chrome 138+ 并在设置/Flags 中启用内置 AI。'
+      reason: '当前浏览器未开启本地 LanguageModel API，推荐配置免费 Gemini API Key 使用。'
     };
   }
 
   try {
-    const availability = await globalThis.LanguageModel.availability({
-      expectedInputs: [{ type: 'text', languages: ['en'] }],
-      expectedOutputs: [{ type: 'text', languages: ['en'] }]
-    });
+    const availability = await withTimeout(
+      globalThis.LanguageModel.availability({
+        expectedInputs: [{ type: 'text', languages: ['en'] }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }]
+      }),
+      2500,
+      '检测本地模型状态超时'
+    );
 
-    if (availability === 'unavailable') {
+    if (availability === 'available') {
+      return {
+        available: true,
+        canDownload: false,
+        state: 'available',
+        reason: 'Chrome 本地 Gemini Nano 已下载就绪'
+      };
+    }
+
+    if (availability === 'downloadable' || availability === 'downloading') {
       return {
         available: false,
-        state: 'unavailable',
-        reason: '当前设备暂不支持或未启用 Chrome 本地 Gemini Nano 模型。'
+        canDownload: true,
+        state: availability,
+        reason: `Chrome 本地模型尚未下载完成（状态：${availability}），建议填入免费 Gemini API Key 立即使用。`
       };
     }
 
     return {
-      available: true,
-      state: availability, // 'available' | 'downloadable' | 'downloading'
-      reason: availability === 'available' ? 'Chrome 本地 Gemini Nano 已就绪' : `本地模型状态：${availability}`
+      available: false,
+      canDownload: false,
+      state: String(availability || 'unavailable'),
+      reason: '当前设备未启用或不支持 Chrome 本地 Gemini Nano 模型。'
     };
   } catch (err) {
     return {
       available: false,
+      canDownload: false,
       state: 'error',
       reason: err instanceof Error ? err.message : String(err)
     };
@@ -440,8 +485,12 @@ async function checkLocalModelStatus() {
 async function polishWithLocalNano(text, settings) {
   const status = await checkLocalModelStatus();
   if (!status.available) {
-    const err = new Error(`Chrome 本地模型不可用：${status.reason}`);
-    err.code = 'LOCAL_AI_UNAVAILABLE';
+    const err = new Error(
+      status.canDownload
+        ? 'Chrome 本地 Gemini Nano 模型尚未下载到本地磁盘（后台线程无法直接触发数 GB 模型下载）。请点击卡片右上角「⚙ 设置 API Key」填入免费 Google AI Studio API Key 立即使用！'
+        : `Chrome 本地模型不可用：${status.reason}`
+    );
+    err.code = status.canDownload ? 'NO_ENGINE_AVAILABLE' : 'LOCAL_AI_UNAVAILABLE';
     throw err;
   }
 
@@ -452,20 +501,31 @@ async function polishWithLocalNano(text, settings) {
 
   let session = null;
   try {
-    session = await globalThis.LanguageModel.create({
-      initialPrompts: [{ role: 'system', content: systemPrompt }]
-    });
+    session = await withTimeout(
+      globalThis.LanguageModel.create({
+        initialPrompts: [{ role: 'system', content: systemPrompt }]
+      }),
+      10000,
+      '初始化本地模型会话超时'
+    );
 
     let rawOutput = '';
     try {
-      rawOutput = await session.prompt(
-        `请诊断并润色这句职场英文草稿（返回纯 JSON）：\n"${text}"`,
-        { responseConstraint: POLISH_JSON_SCHEMA }
+      rawOutput = await withTimeout(
+        session.prompt(
+          `请诊断并润色这句职场英文草稿（返回纯 JSON）：\n"${text}"`,
+          { responseConstraint: POLISH_JSON_SCHEMA }
+        ),
+        20000,
+        '本地模型推理超时'
       );
     } catch {
-      // Fallback if responseConstraint is unsupported in a specific Chromium build
-      rawOutput = await session.prompt(
-        `请诊断并润色这句职场英文草稿（仅输出 JSON）：\n"${text}"`
+      rawOutput = await withTimeout(
+        session.prompt(
+          `请诊断并润色这句职场英文草稿（仅输出 JSON）：\n"${text}"`
+        ),
+        20000,
+        '本地模型推理超时'
       );
     }
 

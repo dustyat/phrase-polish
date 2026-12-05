@@ -1,6 +1,6 @@
 {
   "name": "phrase-polish",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Workplace English polisher and phrasebook extension for Google Translate",
